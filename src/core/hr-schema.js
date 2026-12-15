@@ -91,11 +91,27 @@ CREATE TABLE IF NOT EXISTS public.hr_runtime_settings (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS public.hr_kb_profiles (
+  kb_id TEXT PRIMARY KEY REFERENCES public.ng_knowledge_bases(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT '通用制度',
+  audience TEXT NOT NULL DEFAULT 'all_employees',
+  sort_order INT NOT NULL DEFAULT 100,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.hr_onboarding_progress (
+  user_id TEXT PRIMARY KEY,
+  completed_keys JSONB NOT NULL DEFAULT '[]'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE INDEX IF NOT EXISTS idx_hr_emp_dept ON hr_biz.employees(dept_code);
 CREATE INDEX IF NOT EXISTS idx_hr_emp_status ON hr_biz.employees(status);
 CREATE INDEX IF NOT EXISTS idx_hr_att_month ON hr_biz.attendance_monthly(stat_month);
 CREATE INDEX IF NOT EXISTS idx_hr_req_project_status ON public.hr_change_requests(project_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_hr_audit_project ON public.hr_audit_logs(project_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_hr_kb_profiles_proj ON public.hr_kb_profiles(project_id, audience, sort_order);
 `;
 
 export async function ensureHrSchema(pool) {

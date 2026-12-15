@@ -54,12 +54,13 @@
           <select v-model="debugTool" class="sel-input">
             <option value="hr_cockpit_summary">hr_cockpit_summary（HR 驾驶舱汇总）</option>
             <option value="hr_ask_hybrid">hr_ask_hybrid（HR 混合问数 + 制度）</option>
+            <option value="hr_onboarding_qa">hr_onboarding_qa（新人入职专属答疑）</option>
             <option value="hr_ask_policy">hr_ask_policy（人事制度问答）</option>
             <option value="hr_list_pending_approvals">hr_list_pending_approvals（待审批单列表）</option>
             <option value="hr_propose_change">hr_propose_change（起草待审批单）</option>
           </select>
           <input
-            v-if="debugTool === 'hr_ask_hybrid' || debugTool === 'hr_ask_policy'"
+            v-if="debugTool === 'hr_ask_hybrid' || debugTool === 'hr_ask_policy' || debugTool === 'hr_onboarding_qa'"
             v-model="debugQuestion"
             class="txt-input"
             placeholder="输入提问内容..."
@@ -212,7 +213,7 @@ async function callTool() {
   debugging.value = true;
   try {
     const args = {};
-    if (debugTool.value === 'hr_ask_hybrid' || debugTool.value === 'hr_ask_policy') {
+    if (debugTool.value === 'hr_ask_hybrid' || debugTool.value === 'hr_ask_policy' || debugTool.value === 'hr_onboarding_qa') {
       args.question = debugQuestion.value;
     } else if (debugTool.value === 'hr_propose_change') {
       args.request_type = 'employment_cert';

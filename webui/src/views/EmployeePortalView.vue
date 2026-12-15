@@ -5,7 +5,7 @@
         <div class="portal-logo">HR</div>
         <div>
           <div class="portal-title">NeiGong-HR · 员工自助门户</div>
-          <div class="portal-sub">星河数智科技 · 制度咨询与人事自助办理</div>
+          <div class="portal-sub">星河数智科技 · 新人入职答疑与制度自助办理</div>
         </div>
       </div>
       <div style="display:flex;align-items:center;gap:10px">
@@ -17,12 +17,12 @@
     </header>
 
     <main class="portal-main">
-      <!-- Greeting & Quick Profile Banner -->
+      <!-- Greeting Hero Banner -->
       <section class="portal-hero">
         <div>
           <h1>你好，{{ displayName }}</h1>
           <p>
-            有任何考勤休假、年终奖、晋升、转正或合同制度疑问，都可以直接向制度助手提问；也可以在线一键申请在职证明或休假。
+            无论是刚入职的新人报到、工牌/VPN 开通、导师制与试用期目标，还是日常考勤年假与报销制度，都可以直接提问获得带页码依据的答复。
           </p>
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap">
@@ -31,13 +31,121 @@
         </div>
       </section>
 
-      <div class="portal-grid">
-        <!-- Left: Policy Q&A Box (Strictly Policy KB Only!) -->
-        <section class="ng-card portal-qa">
+      <!-- Top Mode Switcher: 新人答疑专区 vs 制度自助问答 -->
+      <div class="portal-tabs-bar">
+        <div class="ng-segmented">
+          <button :class="{ active: portalTab === 'onboarding' }" @click="portalTab = 'onboarding'">
+            新人入职答疑专区（{{ completedCount }}/{{ checklist.length || 6 }}）
+          </button>
+          <button :class="{ active: portalTab === 'policy' }" @click="portalTab = 'policy'">
+            全员制度问答与办事
+          </button>
+        </div>
+        <span style="font-size:12.5px;color:var(--hr-text-muted)">
+          已开放 {{ publicKbs.length }} 个全员知识库 · HR 内部指引与花名册数据已物理隔离
+        </span>
+      </div>
+
+      <!-- TAB 1: New-Hire Onboarding & Q&A Hub -->
+      <div v-if="portalTab === 'onboarding'" class="portal-grid">
+        <section class="portal-left-col">
+          <!-- Interactive New-Hire Checklist -->
+          <div class="ng-card">
+            <div class="ng-card-head">
+              <div>
+                <h2 class="ng-card-title">新员工入职通关清单</h2>
+                <p class="ng-card-sub">勾选已完成事项自动云端保存；点击右侧「问指南」直接调取入职手册原件解答</p>
+              </div>
+              <span class="ng-chip emerald">已完成 {{ completedCount }} / {{ checklist.length }}</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" :style="{ width: progressPct + '%' }"></div>
+            </div>
+            <div v-for="item in checklist" :key="item.key" class="ng-list-row check-row">
+              <label class="check-label">
+                <input type="checkbox" :checked="item.completed" @change="toggleTask(item.key)" />
+                <div>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                    <span class="ng-chip" :class="item.completed ? 'emerald' : ''">{{ item.stage }}</span>
+                    <strong :class="{ done: item.completed }" style="font-size:13.5px">{{ item.title }}</strong>
+                  </div>
+                  <div style="font-size:12.5px;color:var(--hr-text-muted);margin-top:4px;line-height:1.5">{{ item.desc }}</div>
+                </div>
+              </label>
+              <button class="ng-btn sm" @click="askOnboarding(item.qa_prompt)">问指南</button>
+            </div>
+          </div>
+
+          <!-- 8 New-Hire High-Frequency FAQ Cards -->
+          <div class="ng-card" style="margin-top:16px">
+            <div class="ng-card-head">
+              <div>
+                <h2 class="ng-card-title">新人高频问题一键答疑（FAQ）</h2>
+                <p class="ng-card-sub">点击任意卡片即刻检索《新人入职指南》与《新人 FAQ 答疑集》</p>
+              </div>
+            </div>
+            <div class="faq-grid">
+              <button v-for="f in faqs" :key="f.title" class="faq-card" @click="askOnboarding(f.question)">
+                <span class="ng-chip indigo" style="align-self:flex-start">{{ f.tag }}</span>
+                <strong>{{ f.title }}</strong>
+                <span>{{ f.question }}</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right: Dedicated New-Hire Q&A Assistant -->
+        <section class="ng-card portal-qa sticky-qa">
           <div class="ng-card-head">
             <div>
+              <h2 class="ng-card-title">新人答疑助手</h2>
+              <p class="ng-card-sub">当前限定检索「{{ onboardingKbName }}」</p>
+            </div>
+            <span class="ng-chip emerald">专属知识库</span>
+          </div>
+          <div class="portal-chat-body">
+            <div v-if="!onboardingMsgs.length" class="qa-hint">
+              欢迎加入星河数智科技！你可以点击左侧任意通关任务或 FAQ 卡片，或在下方直接输入你在报到、IT/VPN、导师制、试用期或报销方面遇到的任何疑问。
+            </div>
+            <div v-for="(m, idx) in onboardingMsgs" :key="idx" class="p-msg" :class="m.role">
+              <div class="p-msg-who">{{ m.role === 'user' ? displayName : '新人答疑助手' }}</div>
+              <div class="ng-md" v-html="renderMd(m.content)"></div>
+              <div v-if="m.citations?.length" class="p-cits">
+                <span v-for="c in m.citations" :key="c.index" class="ng-chip emerald">
+                  [{{ c.index }}] 《{{ c.filename }}》P{{ c.page_no }}
+                </span>
+              </div>
+            </div>
+            <div v-if="askingOnboarding" class="p-msg assistant" style="color:var(--hr-text-muted)">正在查阅《新人入职与答疑手册》...</div>
+          </div>
+          <form class="portal-input" @submit.prevent="askOnboarding()">
+            <input v-model="onboardingInput" type="text" placeholder="例如：VPN 怎么登录？试用期能请病假吗？发薪日是几号？" :disabled="askingOnboarding" />
+            <button type="submit" class="ng-btn emerald" :disabled="askingOnboarding || !onboardingInput.trim()">提问</button>
+          </form>
+        </section>
+      </div>
+
+      <!-- TAB 2: All-Employee Multi-KB Policy Q&A & Self-Service -->
+      <div v-else class="portal-grid">
+        <section class="ng-card portal-qa">
+          <div class="ng-card-head" style="flex-direction:column;align-items:flex-start;gap:10px">
+            <div>
               <h2 class="ng-card-title">人事制度智能问答</h2>
-              <p class="ng-card-sub">每条回答均附《制度文档》与页码依据 · 严禁访问任何花名册与薪酬数据</p>
+              <p class="ng-card-sub">可自由切换专题知识库或全库检索，每条回答均附文档与页码依据</p>
+            </div>
+            <div class="kb-pills">
+              <button class="kb-pill" :class="{ active: !selectedKbId }" @click="selectedKbId = ''">
+                全部全员知识库（{{ publicKbs.length }}）
+              </button>
+              <button
+                v-for="kb in publicKbs"
+                :key="kb.id"
+                class="kb-pill"
+                :class="{ active: selectedKbId === kb.id }"
+                @click="selectedKbId = kb.id"
+              >
+                {{ kb.name }}
+              </button>
             </div>
           </div>
 
@@ -50,7 +158,10 @@
             </div>
 
             <div v-for="(m, idx) in qaMessages" :key="idx" class="p-msg" :class="m.role">
-              <div class="p-msg-who">{{ m.role === 'user' ? displayName : '制度问答助手' }}</div>
+              <div class="p-msg-who">
+                {{ m.role === 'user' ? displayName : '制度问答助手' }}
+                <span v-if="m.matched_kb_name" class="ng-chip" style="margin-left:6px">命中：{{ m.matched_kb_name }}</span>
+              </div>
               <div class="ng-md" v-html="renderMd(m.content)"></div>
               <div v-if="m.citations?.length" class="p-cits">
                 <span v-for="c in m.citations" :key="c.index" class="ng-chip emerald">
@@ -168,8 +279,26 @@ import { useHrStore } from '../stores/hr.js';
 const router = useRouter();
 const store = useHrStore();
 
+const portalTab = ref('onboarding');
 const displayName = computed(() => store.employeeProfile?.full_name || store.user?.full_name || store.user?.username || '同事');
 
+// Multi-KB list (strictly all_employees only!)
+const publicKbs = ref([]);
+const selectedKbId = ref('');
+
+// Onboarding Hub state
+const onboardingKbId = ref('kb_hr_onboarding');
+const onboardingKbName = ref('新人入职与答疑手册');
+const checklist = ref([]);
+const faqs = ref([]);
+const onboardingMsgs = ref([]);
+const onboardingInput = ref('');
+const askingOnboarding = ref(false);
+
+const completedCount = computed(() => checklist.value.filter((x) => x.completed).length);
+const progressPct = computed(() => (checklist.value.length ? Math.round((completedCount.value / checklist.value.length) * 100) : 0));
+
+// General Policy Q&A state
 const qaMessages = ref([]);
 const questionInput = ref('');
 const asking = ref(false);
@@ -187,12 +316,47 @@ const applyForm = ref({
 const portalPresets = [
   '法定年假和司龄福利年假怎么计算？',
   '每月带薪病假有几天？需要什么证明？',
-  '在职证明一般几个工作日签发？',
-  '试用期转正评估需要提前多久启动？',
+  '员工年终奖绩效系数怎么核算？',
+  '新员工报到第一天需要带什么材料？',
 ];
 
 function renderMd(t) {
   return marked.parse(String(t || ''));
+}
+
+async function toggleTask(key) {
+  const target = checklist.value.find((x) => x.key === key);
+  if (!target) return;
+  target.completed = !target.completed;
+  const completedKeys = checklist.value.filter((x) => x.completed).map((x) => x.key);
+  try {
+    await api.put('/api/hr/portal/onboarding', { completed_keys: completedKeys });
+  } catch (err) {
+    ElMessage.error(err.message);
+  }
+}
+
+async function askOnboarding(qOverride) {
+  const q = String(qOverride ?? onboardingInput.value).trim();
+  if (!q || askingOnboarding.value) return;
+  onboardingInput.value = '';
+  onboardingMsgs.value.push({ role: 'user', content: q });
+  askingOnboarding.value = true;
+  try {
+    const res = await api.post('/api/hr/portal/ask', {
+      question: q,
+      kb_id: onboardingKbId.value || undefined,
+    });
+    onboardingMsgs.value.push({
+      role: 'assistant',
+      content: res.content,
+      citations: res.citations || [],
+    });
+  } catch (err) {
+    onboardingMsgs.value.push({ role: 'assistant', content: `查询失败：${err.message}` });
+  } finally {
+    askingOnboarding.value = false;
+  }
 }
 
 async function askPolicy(qOverride) {
@@ -202,11 +366,15 @@ async function askPolicy(qOverride) {
   qaMessages.value.push({ role: 'user', content: q });
   asking.value = true;
   try {
-    const res = await api.post('/api/hr/portal/ask', { question: q });
+    const res = await api.post('/api/hr/portal/ask', {
+      question: q,
+      kb_id: selectedKbId.value || undefined,
+    });
     qaMessages.value.push({
       role: 'assistant',
       content: res.content,
       citations: res.citations || [],
+      matched_kb_name: res.matched_kb_name || '',
     });
   } catch (err) {
     qaMessages.value.push({ role: 'assistant', content: `查询失败：${err.message}` });
@@ -251,12 +419,26 @@ async function loadMyRequests() {
   myRequests.value = res.items || [];
 }
 
+async function loadPortalData() {
+  const [kbRes, obRes, reqRes] = await Promise.all([
+    api.get('/api/hr/knowledge-bases'),
+    api.get('/api/hr/portal/onboarding'),
+    api.get('/api/hr/approvals?status=all'),
+  ]);
+  publicKbs.value = (kbRes.items || []).filter((k) => k.audience !== 'hr_only');
+  onboardingKbId.value = obRes.onboarding_kb_id || 'kb_hr_onboarding';
+  onboardingKbName.value = obRes.onboarding_kb_name || '新人入职与答疑手册';
+  checklist.value = obRes.checklist || [];
+  faqs.value = obRes.faqs || [];
+  myRequests.value = reqRes.items || [];
+}
+
 function doLogout() {
   store.logout();
   router.push('/login');
 }
 
-onMounted(loadMyRequests);
+onMounted(loadPortalData);
 </script>
 
 <style scoped>
@@ -290,69 +472,116 @@ onMounted(loadMyRequests);
   align-items: center;
   justify-content: center;
 }
-.portal-title {
-  font-size: 15px;
-  font-weight: 700;
-}
-.portal-sub {
-  font-size: 11.5px;
-  color: var(--hr-text-muted);
-}
-.portal-user {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--hr-text-secondary);
-}
+.portal-title { font-size: 15px; font-weight: 700; }
+.portal-sub { font-size: 11.5px; color: var(--hr-text-muted); }
+.portal-user { font-size: 13px; font-weight: 600; color: var(--hr-text-secondary); }
 
 .portal-main {
-  max-width: 1200px;
+  max-width: 1240px;
   margin: 0 auto;
-  padding: 28px 28px 48px;
+  padding: 24px 28px 48px;
 }
 .portal-hero {
   background: #0f172a;
   color: #ffffff;
   border-radius: 16px;
-  padding: 26px 28px;
+  padding: 24px 28px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 20px;
   flex-wrap: wrap;
-  margin-bottom: 22px;
+  margin-bottom: 18px;
 }
-.portal-hero h1 {
-  margin: 0;
-  font-size: 24px;
-  font-weight: 700;
-}
-.portal-hero p {
-  margin: 8px 0 0;
-  font-size: 13.5px;
-  color: #cbd5e1;
-  max-width: 620px;
-  line-height: 1.6;
-}
+.portal-hero h1 { margin: 0; font-size: 23px; font-weight: 700; }
+.portal-hero p { margin: 8px 0 0; font-size: 13.5px; color: #cbd5e1; max-width: 640px; line-height: 1.6; }
 .portal-btn-light {
   background: #ffffff;
   color: #0f172a;
   border-color: #ffffff;
   font-weight: 600;
 }
-.portal-btn-light:hover {
-  background: #f1f5f9;
+.portal-btn-light:hover { background: #f1f5f9; }
+
+.portal-tabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
 }
 
 .portal-grid {
   display: grid;
-  grid-template-columns: 1.35fr 0.85fr;
+  grid-template-columns: 1.25fr 0.95fr;
   gap: 18px;
   align-items: start;
+}
+
+.progress-track {
+  height: 4px;
+  background: #e2e8f0;
+  width: 100%;
+}
+.progress-fill {
+  height: 100%;
+  background: #059669;
+  transition: width 0.25s ease;
+}
+.check-row { align-items: flex-start; }
+.check-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  cursor: pointer;
+  flex: 1;
+}
+.check-label input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin-top: 3px;
+  accent-color: #059669;
+  cursor: pointer;
+}
+.check-label strong.done {
+  text-decoration: line-through;
+  color: var(--hr-text-muted);
+}
+
+.faq-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  padding: 16px;
+}
+.faq-card {
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--hr-border);
+  background: #f8fafc;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: all 0.14s ease;
+}
+.faq-card:hover {
+  background: #ffffff;
+  border-color: #059669;
+}
+.faq-card strong { font-size: 13px; color: var(--hr-text); }
+.faq-card span:last-child { font-size: 12px; color: var(--hr-text-muted); line-height: 1.45; }
+
+.sticky-qa {
+  position: sticky;
+  top: 20px;
 }
 .portal-qa {
   display: flex;
   flex-direction: column;
-  min-height: 500px;
+  min-height: 520px;
 }
 .portal-chat-body {
   flex: 1;
@@ -360,14 +589,41 @@ onMounted(loadMyRequests);
   display: flex;
   flex-direction: column;
   gap: 14px;
-  max-height: 460px;
+  max-height: 500px;
   overflow-y: auto;
 }
-.preset-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+.qa-hint {
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  font-size: 13px;
+  line-height: 1.65;
 }
+
+.kb-pills {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.kb-pill {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--hr-border);
+  background: #f8fafc;
+  color: var(--hr-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.kb-pill.active {
+  background: #0f172a;
+  color: #ffffff;
+  border-color: #0f172a;
+}
+
+.preset-chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .p-chip {
   padding: 8px 13px;
   border-radius: 10px;
@@ -377,10 +633,7 @@ onMounted(loadMyRequests);
   color: var(--hr-text);
   cursor: pointer;
 }
-.p-chip:hover {
-  border-color: #059669;
-  background: #ecfdf5;
-}
+.p-chip:hover { border-color: #059669; background: #ecfdf5; }
 .p-msg {
   padding: 12px 15px;
   border-radius: 11px;
@@ -388,21 +641,9 @@ onMounted(loadMyRequests);
   background: #ffffff;
   font-size: 13.5px;
 }
-.p-msg.user {
-  background: #f8fafc;
-}
-.p-msg-who {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--hr-text-muted);
-  margin-bottom: 4px;
-}
-.p-cits {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-top: 10px;
-}
+.p-msg.user { background: #f8fafc; }
+.p-msg-who { font-size: 11.5px; font-weight: 600; color: var(--hr-text-muted); margin-bottom: 4px; }
+.p-cits { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
 .portal-input {
   display: flex;
   gap: 10px;
@@ -417,9 +658,7 @@ onMounted(loadMyRequests);
   font-size: 13.5px;
   outline: none;
 }
-.portal-input input:focus {
-  border-color: #059669;
-}
+.portal-input input:focus { border-color: #059669; }
 
 .guide-grid {
   display: grid;
@@ -438,20 +677,11 @@ onMounted(loadMyRequests);
   flex-direction: column;
   gap: 4px;
 }
-.guide-item:hover {
-  border-color: #059669;
-  background: #ecfdf5;
-}
-.guide-item strong {
-  font-size: 13px;
-  color: var(--hr-text);
-}
-.guide-item span {
-  font-size: 11.5px;
-  color: var(--hr-text-muted);
-}
+.guide-item:hover { border-color: #059669; background: #ecfdf5; }
+.guide-item strong { font-size: 13px; color: var(--hr-text); }
+.guide-item span { font-size: 11.5px; color: var(--hr-text-muted); }
 
 @media (max-width: 960px) {
-  .portal-grid { grid-template-columns: 1fr; }
+  .portal-grid, .faq-grid { grid-template-columns: 1fr; }
 }
 </style>

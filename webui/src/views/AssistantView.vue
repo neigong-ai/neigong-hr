@@ -11,6 +11,10 @@
           <button :class="{ active: mode === 'ask_data' }" @click="mode = 'ask_data'">组织问数</button>
           <button :class="{ active: mode === 'ask_doc' }" @click="mode = 'ask_doc'">制度溯源</button>
         </div>
+        <select v-if="kbs.length && mode !== 'ask_data'" v-model="selectedKbId" class="kb-select">
+          <option value="">全部知识库（含 HR 内部）</option>
+          <option v-for="kb in kbs" :key="kb.id" :value="kb.id">{{ kb.name }}</option>
+        </select>
         <button class="ng-btn" @click="openProposalDialog">起草人事变更单</button>
         <button class="ng-btn" @click="resetSession">新对话</button>
       </div>
@@ -189,6 +193,8 @@ const route = useRoute();
 const store = useHrStore();
 
 const mode = ref('auto');
+const kbs = ref([]);
+const selectedKbId = ref('');
 const sessionId = ref('');
 const messages = ref([]);
 const inputText = ref('');
@@ -283,6 +289,7 @@ async function sendQuestion(qOverride) {
     const data = await api.post('/api/hr/assistant/ask', {
       question: q,
       mode: mode.value,
+      kb_id: selectedKbId.value || undefined,
       session_id: sessionId.value || undefined,
     });
     sessionId.value = data.session_id || sessionId.value;
@@ -303,7 +310,11 @@ async function sendQuestion(qOverride) {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
+  try {
+    const res = await api.get('/api/hr/knowledge-bases');
+    kbs.value = res.items || [];
+  } catch {}
   const q = String(route.query.q || '').trim();
   if (q) sendQuestion(q);
 });
@@ -315,6 +326,15 @@ onMounted(() => {
   flex-direction: column;
   height: calc(100vh - 54px);
   padding-bottom: 20px;
+}
+.kb-select {
+  padding: 7px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--hr-border-strong);
+  background: #ffffff;
+  font-size: 12.5px;
+  color: var(--hr-text);
+  outline: none;
 }
 .asst-shell {
   flex: 1;

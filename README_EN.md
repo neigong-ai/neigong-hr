@@ -25,7 +25,8 @@
 - **Hybrid HR Assistant**: Automatically routes HR questions across Read-Only NL2SQL (`hr_biz.*`), multi-format Policy RAG (with page-level citations), or parallel hybrid synthesis.
 - **Privacy-Masked Roster & Batch Import**: Automatic masking for phone numbers, government IDs, and salary bands across REST APIs, roster views, SQL queries, and MCP responses, plus CSV/Excel upsert import.
 - **Human-in-the-Loop (HITL) Approval Desk**: AI assistants, MCP callers, and employees can **never** mutate HR records directly. Every probation confirmation, department transfer, salary adjustment, or certificate request enters a `pending` queue with Before/After snapshots; only HR managers can approve transactional execution with immutable audit logs.
-- **Role-Isolated Employee Self-Service Portal (`/portal`)**: Regular employees are automatically confined to `/portal` for cited policy Q&A and self-service requests, receiving HTTP `403` on all HR management endpoints.
+- **Multi-Knowledge-Base Governance**: Split HR documents into topic-scoped knowledge bases (`New-Hire Onboarding & FAQ`, `Attendance & Admin`, `Compensation & Promotion`, `HR Internal SOP`) with strict `all_employees` vs `hr_only` visibility boundaries enforced across Portal Q&A and MCP.
+- **Role-Isolated Employee Self-Service Portal & New-Hire Onboarding Hub (`/portal`)**: Dedicated interactive 6-step New-Hire Onboarding Checklist (persisted in PostgreSQL), 8 high-frequency FAQ cards, cited multi-KB policy Q&A (zero access to `hr_only` KBs or roster data), and self-service certificate/leave requests.
 - **Hybrid Decoupled Engine**: Runs standalone out-of-the-box with the bundled `neigong-data` engine, or delegates queries to an external remote `NeiGong-Data` deployment via Streamable HTTP MCP (`NEIGONG_DATA_URL` + `NEIGONG_DATA_API_KEY`).
 - **Dual-Scope HR MCP Server (`POST /api/hr/mcp/v1`)**: Exposes separate HR-Admin and All-Employee MCP tokens for **NeiGong Desktop**, **Octop**, **Cursor**, or custom enterprise agents.
 
@@ -86,7 +87,7 @@ npm run start:local
 Endpoint: `POST /api/hr/mcp/v1` (Streamable HTTP JSON-RPC 2.0, `protocolVersion: 2025-03-26`).
 
 - **HR Admin MCP (`ngk_hr_admin_2026`)**: `hr_ask_hybrid`, `hr_ask_data`, `hr_cockpit_summary`, `hr_list_pending_approvals`, `hr_ask_policy`, `hr_search_policies`, `hr_propose_change`.
-- **All-Employee Policy MCP (`ngk_hr_employee_2026`)**: `hr_ask_policy`, `hr_search_policies`, `hr_propose_change` (self-service certificates & leave only; data/cockpit/salary calls return JSON-RPC `-32003`).
+- **All-Employee Policy & Onboarding MCP (`ngk_hr_employee_2026`)**: `hr_onboarding_qa`, `hr_ask_policy`, `hr_search_policies`, `hr_propose_change` (self-service certificates & leave only; data/cockpit/salary/HR-internal KB calls return JSON-RPC `-32003`).
 
 ```json
 {

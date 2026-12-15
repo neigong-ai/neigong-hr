@@ -43,8 +43,11 @@
 ### 变更审批台（写前人工复核 + 前后档案快照对比 + 不可篡改审计）
 ![变更审批台](./docs/screenshots/hr-approvals.png)
 
-### 员工自助门户（全员安全隔离通道 + 制度问答溯源 + 在线证明/休假申请）
-![员工自助门户](./docs/screenshots/hr-portal.png)
+### 员工自助门户与新人入职答疑专区（6 步通关清单 + 8 大高频 FAQ + 专属知识库溯源）
+![员工自助门户与新人入职答疑专区](./docs/screenshots/hr-portal.png)
+
+### 人事制度与多知识库管理（4 个专题库 + 全员可见 / 仅 HR 内部可见权限边界）
+![人事制度与多知识库管理](./docs/screenshots/hr-policies.png)
 
 ---
 
@@ -135,7 +138,7 @@ npm run start:local
 | MCP 服务通道 | 演示 Token | 允许调用的工具 | 安全边界 |
 | :--- | :--- | :--- | :--- |
 | **HR 经营分析与审批 MCP** | `ngk_hr_admin_2026` | `hr_ask_hybrid`, `hr_ask_data`, `hr_cockpit_summary`, `hr_list_pending_approvals`, `hr_ask_policy`, `hr_search_policies`, `hr_propose_change` | 面向 HR 专属端；查询自动脱敏；写操作仅生成 `pending` 审批单 |
-| **全员制度自助问答 MCP** | `ngk_hr_employee_2026` | `hr_ask_policy`, `hr_search_policies`, `hr_propose_change`（仅限证明/休假） | **彻底隔离组织与薪酬数据**；调用问数、驾驶舱或调薪一律返回 `-32003` |
+| **全员制度与新人答疑 MCP** | `ngk_hr_employee_2026` | `hr_onboarding_qa`, `hr_ask_policy`, `hr_search_policies`, `hr_propose_change`（仅限证明/休假） | **彻底隔离组织、薪酬与 HR 内部库**；调用问数、驾驶舱、调薪或检索 HR 内部知识库一律返回 `-32003` |
 
 ### 客户端配置示例（内功台 / Octop / Cursor）
 

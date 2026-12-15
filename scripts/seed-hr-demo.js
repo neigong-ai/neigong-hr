@@ -74,9 +74,109 @@ const EMPLOYEES = [
   ['EMP032', '夏晴', 'hrbp', 'HR', '高级 HRBP', 'P7', '正式', '在职', '北京', '2022-11-01', null, addDaysIso(340), '林舒', '13810010032', 'hrbp@xinghe-demo.local', '110108199311010323', 28000, 'A'],
 ];
 
+const HR_KNOWLEDGE_BASES = [
+  {
+    id: 'kb_hr_onboarding',
+    name: '新人入职与答疑手册',
+    category: '新人答疑',
+    audience: 'all_employees',
+    sort_order: 10,
+    description: '专为新员工打造：涵盖报到清单、工牌与 VPN/邮箱开通、导师制、30/60/90 天试用期目标以及 20+ 高频新人 FAQ。',
+  },
+  {
+    id: 'kb_hr_attendance',
+    name: '考勤休假与日常行政',
+    category: '考勤与行政',
+    audience: 'all_employees',
+    sort_order: 20,
+    description: '弹性打卡规则、法定与司龄年假、病假婚育假、加班调休、加班餐补打车与日常行政报销规范。',
+  },
+  {
+    id: 'kb_hr_compensation',
+    name: '薪酬福利与职级晋升',
+    category: '薪酬与晋升',
+    audience: 'all_employees',
+    sort_order: 30,
+    description: 'P/M 双通道职级体系、春秋两季晋升评审条件、发薪日、年终奖绩效系数与五险一金补贴标准。',
+  },
+  {
+    id: 'kb_hr_internal_sop',
+    name: 'HR 内部操作与合规指引',
+    category: 'HR内部指引',
+    audience: 'hr_only',
+    sort_order: 40,
+    description: '仅限 HR 内部查阅（全员自助门户与全员 MCP 自动隔离）：入转调离操作规范、劳动合同续签风控与敏感薪酬保密内控 SOP。',
+  },
+];
+
 const POLICY_DOCS = [
   {
+    id: 'doc_hr_onboarding_guide_2026',
+    kb_id: 'kb_hr_onboarding',
+    filename: '2026新员工入职指南与30天成长手册.md',
+    content: `# 星河数智科技 2026 新员工入职指南与 30 天成长手册
+
+## 一、报到第一天（Day 1）必备材料与流程
+1. **报到携带材料**：
+   - 身份证原件及正反面复印件 1 份；
+   - 学历学位证原件（应届生带三方协议或毕业证明）；
+   - 近 3 个月二级及以上医院入职体检报告；
+   - 上一家单位离职证明原件（社招必备）；
+   - 招商银行 I 类储蓄卡（用于工资发放，如无卡可入职后 5 个工作日内补交）。
+2. **工牌、门禁与办公电脑领取**：
+   - 上午 09:30 至前台签到并领取 **临时访客卡与入职大礼包**，HRBP 协助办理劳动合同签署与工牌拍照（实体工牌当日下午制卡生效，兼具门禁、打印机刷卡与食堂消费功能）；
+   - 10:30 前往 IT 服务台签领办公电脑（研发/设计默认配备高配 MacBook Pro，其他岗位提供轻薄本或 Mac 选配）。
+3. **企业账号与 VPN 开通**：
+   - 报到前 1 个工作日，系统会向个人预留邮箱发送 **统一单点登录（SSO）初始激活邮件**；
+   - 激活后即可一键登录企业邮箱（\`name@xinghe-demo.local\`）、飞书协作套件、代码仓库与内网文档中心；
+   - 居家或出差访问内网系统时，使用公司预装的 **ZeroTrust VPN 客户端** 扫码 SSO 登录即可，无需单独审批。
+
+## 二、入职导师制（Mentor）与 30 / 60 / 90 天成长节奏
+1. **1 对 1 导师配对**：每位新员工入职前，部门均会指派一位资深同事担任 **入职导师（Mentor）**，前两周每周至少进行 2 次 30 分钟同步，帮助快速熟悉业务上下文、代码/文档规范与团队协作者。
+2. **试用期成长里程碑**：
+   - **第 30 天（融入期）**：完成团队核心系统/文档通读、独立交付 1 个小型需求或项目模块，并与直属主管校准岗位期望；
+   - **第 60 天（胜任期）**：能够独立承担常规核心任务，参加 1 次跨部门评审或内部分享，形成阶段性复盘；
+   - **第 90–165 天（转正期）**：产出可量化的关键结果，并在试用期满前 15 天提交《试用期转正述职报告》。
+
+## 三、办公生活、餐饮与交通指南
+1. **工作日餐饮与加班保障**：公司一楼设有合作餐饮区，每月随工资发放 **600 元餐补与通讯交通补贴**；工作日加班至 **21:00 后**，可在企业打车平台自动领取 **免费打车券**，并享 **45 元/餐加班晚餐补助**（免贴票，按打卡记录次月随薪结算）。
+2. **班车与工位行政支持**：工作日早晚高峰提供地铁口接驳班车（08:30–09:50 每 15 分钟一班；18:45–21:15 每 20 分钟一班）。工位增配人体工学椅、外接显示器或文具可在「行政服务台」直接申领。
+`,
+  },
+  {
+    id: 'doc_hr_onboarding_faq_2026',
+    kb_id: 'kb_hr_onboarding',
+    filename: '新员工高频问题FAQ答疑集.md',
+    content: `# 星河数智科技 新员工高频问题 FAQ 答疑集
+
+## 一、薪酬发放与五险一金常见问题
+1. **Q：新员工什么时候发工资？当月入职怎么算？**
+   - A：公司固定在每月 **10 日** 发放上月自然月工资（如遇周末或法定节假日，提前至前一工作日发放）。当月入职按实际出勤工作日折算当月薪资（月薪 ÷ 21.75 × 实际出勤天数）。
+2. **Q：五险一金什么时候开始缴纳？公积金比例是多少？**
+   - A：每月 **15 日（含）前入职** 的员工，当月即全额缴纳五险一金；15 日后入职的，次月起缴纳（若需衔接社保不断缴，可在报到当日联系 HR 薪酬专员登记）。公司按 **足额基数 + 12% 公积金比例** 顶格缴纳，另赠送全员年度商业补充医疗保险。
+
+## 二、试用期休假、考勤与转正高频答疑
+1. **Q：试用期员工可以请年假或带薪病假吗？**
+   - A：可以！**带薪病假** 自入职当月起即可享受（每月 1 天全薪病假，需附医院挂号/诊断证明）；**法定带薪年假** 只要累计社会工龄满 1 年即可按本年度剩余日历天数折算使用（通过「员工自助门户 -> 提交休假申请」提交，3 天及以内由直属主管审批）。
+2. **Q：忘记打卡或偶尔迟到怎么办？**
+   - A：公司实行 **09:00–10:00 弹性打卡**，每月享有 **3 次 15 分钟内迟到免扣款豁免** 与 **2 次漏打卡补卡机会**（需在次月 2 日前提交补卡说明）。
+3. **Q：试用期有多长？表现优秀能提前转正吗？**
+   - A：标准劳动合同（3 年期）试用期为 **3–6 个月**（以录用通知书为准）。试用期满 **3 个月** 且阶段考核评定为 **A 及以上** 的新员工，可由直属主管提名申请 **提前转正**，经部门负责人与 HR 总监双签批准后立即生效。
+
+## 三、IT 报修、报销与证明开具答疑
+1. **Q：办公电脑故障或需要购买正版开发/设计软件怎么办？**
+   - A：在飞书搜索「IT 助手」提交工单，硬件故障 **2 小时内响应** 并提供备用机；JetBrains、Figma、Adobe 等团队常用正版软件已采购企业许可，提单经直属主管确认后 1 个工作日内自动授权。
+2. **Q：日常费用报销怎么提交？多久打款？**
+   - A：差旅、团建及业务垫付费用在费用发生后 **30 天内** 通过财务系统提交电子发票，部门负责人与财务审核通过后，**每周五统一打款至工资卡**。
+3. **Q：新员工需要开具在职证明、落户/签证材料怎么办理？**
+   - A：直接登录 **NeiGong-HR 员工自助门户**，点击「申请在职 / 收入证明」填写用途即可，HR 人工复核后 **1 个工作日内** 签发带唯一防伪编号的电子证明。
+4. **Q：办公电脑和信息安全有哪些红线？**
+   - A：严禁关闭电脑磁盘加密与企业安全客户端；严禁将公司源码、设计稿、客户资料或员工个人信息上传至外部公共网盘或未经公司批准的外部 AI 工具。
+`,
+  },
+  {
     id: 'doc_hr_attendance_2026',
+    kb_id: 'kb_hr_attendance',
     filename: '2026员工考勤与休假制度.md',
     content: `# 星河数智科技 2026 员工考勤与休假制度
 
@@ -101,11 +201,12 @@ const POLICY_DOCS = [
 
 ## 四、加班与调休管理
 1. 工作日延时加班优先安排调休或发放加班补贴；法定节假日经书面审批加班的，按国家规定支付 **300% 加班工资**；休息日经审批加班的，优先按 **1:1 核算调休假**（有效期 6 个月），未能安排调休的支付 200% 加班工资。
-2. 调休最小申请单位为 **0.5 天（4 小时）**，可通过「员工自助门户 -> 发起休假申请」提交，HR 审批后自动同步月度考勤台账。
+2. 调休最小申请单位为 **0.5 天（4 小时）**，可通过「员工自助门户 -> 提交休假申请」提交，HR 审批后自动同步月度考勤台账。
 `,
   },
   {
     id: 'doc_hr_comp_2026',
+    kb_id: 'kb_hr_compensation',
     filename: '2026薪酬福利与职级晋升办法.md',
     content: `# 星河数智科技 2026 薪酬福利与职级晋升办法
 
@@ -133,16 +234,13 @@ const POLICY_DOCS = [
    - 绩效 **B**：系数 **0.6–0.8**；
    - 绩效 **C**：不发放年终奖并启动绩效改进计划（PIP）。
 3. **福利补贴**：全员足额缴纳五险一金（公积金比例 12%）、年度商业补充医疗保险、每月 600 元餐补与通讯交通补贴、年度深度体检与 3000 元/年学习培训基金。
-
-## 四、敏感薪酬数据保密红线
-1. 员工个人基本月薪、身份证号、手机号均属于 **机密级（L3）敏感字段**。
-2. 所有面向普通员工的 AI 自助门户与 MCP 问答服务 **严禁接入花名册和薪酬数据库**；面向 HR 的查询与导出默认启用手机号掩码、证件号掩码与薪资区间脱敏，未经 HR 总监授权禁止导出明文薪酬明细。
 `,
   },
   {
     id: 'doc_hr_lifecycle_2026',
+    kb_id: 'kb_hr_internal_sop',
     filename: '员工入转调离与合同管理规范.md',
-    content: `# 星河数智科技 员工入转调离与合同管理规范
+    content: `# 星河数智科技 员工入转调离与合同管理规范（HR 内部操作手册）
 
 ## 一、试用期管理与转正流程
 1. **试用期时长**：劳动合同期限 3 年的，试用期不超过 **6 个月**（标准执行 3–6 个月，具体以录用通知书为准）。
@@ -160,9 +258,24 @@ const POLICY_DOCS = [
 1. 首次劳动合同期限一般为 **3 年**；连续订立二次固定期限劳动合同后，符合法定条件的签订无固定期限劳动合同。
 2. **续签提前通知期**：HR 须在劳动合同到期前 **60 天** 启动续签意向确认（驾驶舱自动推送 60 天内到期预警），并在到期前 **30 天** 完成续签协议签署或书面不续签通知。
 
-## 四、离职办理与在职证明自助服务
+## 四、离职办理与档案交接
 1. **主动离职通知期**：正式员工须提前 **30 天** 书面提出离职申请；试用期员工须提前 **3 天** 书面通知。离职当日完成工作交接、设备归还、权限回收与社保停缴确认，并在审批台完成《离职办理单》归档。
-2. **在职 / 收入证明签发**：员工可直接在 **NeiGong-HR 员工自助门户** 提交《在职 / 收入证明》申请并注明用途（如签证、落户、房贷、银行开户），HR 复核后 **1 个工作日内** 签发带唯一防伪编号的电子证明。
+`,
+  },
+  {
+    id: 'doc_hr_internal_compliance_2026',
+    kb_id: 'kb_hr_internal_sop',
+    filename: 'HR敏感数据保密与劳动合规内控SOP.md',
+    content: `# HR 敏感数据保密与劳动合规内控 SOP（仅限 HR 内部）
+
+## 一、敏感字段分级与脱敏红线
+1. 员工个人基本月薪（base_salary）、身份证号（id_card）、手机号（phone）属于 **机密级（L3）敏感字段**。
+2. 所有面向普通员工的自助门户与全员 MCP 通道，必须强制配置 \`audience = all_employees\` 隔离守卫，**严禁挂载花名册数据库，也严禁检索本内部指引知识库**。
+3. HR 日常通过 AI 问数分析组织成本时，系统自动对明细列启用脱敏（手机号/证件号掩码、月薪仅聚合禁明细）；导出明文薪酬报税表须经 HR 总监书面审批并记录审计日志。
+
+## 二、PIP 绩效改进与劳动争议预防指引
+1. 针对考核评定为 C 的员工启动绩效改进计划（PIP）时，HRBP 须留存书面的改进目标确认函、双周辅导记录及客观交付物证据，严禁口头单方解除合同。
+2. 涉及协商解除劳动合同的补偿方案（N / N+1），均须经法务与 HR 总监双重核准后方可开展离职面谈。
 `,
   },
 ];
@@ -425,19 +538,33 @@ export async function seedHrDemo(databaseUrl = DEFAULT_DB_URL) {
       );
     }
 
-    // 6. Seed HR Policy Knowledge Base & 3 Rich Policy Documents
-    const kbId = 'kb_hr_policies';
-    await pool.query(
-      `INSERT INTO public.ng_knowledge_bases (id, project_id, name, description, parse_strategy, created_by)
-       VALUES ($1,$2,$3,$4,'pageindex_hybrid','usr_hr_admin')
-       ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, description=EXCLUDED.description`,
-      [kbId, projectId, '人事制度与员工手册知识库', '面向 HR 助手与全员自助门户的企业制度库，包含考勤休假、薪酬晋升与入转调离规范。'],
-    );
+    // 6. Seed 4 Specialized HR Knowledge Bases (with Audience Visibility Isolation) & 6 Rich Documents
+    // Cleanly migrate legacy single kb_hr_policies if present from older seed
+    await pool.query(`DELETE FROM public.ng_knowledge_bases WHERE id='kb_hr_policies' AND project_id=$1`, [projectId]);
+
+    for (const kb of HR_KNOWLEDGE_BASES) {
+      await pool.query(
+        `INSERT INTO public.ng_knowledge_bases (id, project_id, name, description, parse_strategy, created_by)
+         VALUES ($1,$2,$3,$4,'pageindex_hybrid','usr_hr_admin')
+         ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, description=EXCLUDED.description`,
+        [kb.id, projectId, kb.name, kb.description],
+      );
+      await pool.query(
+        `INSERT INTO public.hr_kb_profiles (kb_id, project_id, category, audience, sort_order)
+         VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (kb_id) DO UPDATE SET category=EXCLUDED.category, audience=EXCLUDED.audience, sort_order=EXCLUDED.sort_order`,
+        [kb.id, projectId, kb.category, kb.audience, kb.sort_order],
+      );
+    }
 
     fs.mkdirSync(HR_STORAGE_DIR, { recursive: true });
     for (const doc of POLICY_DOCS) {
-      const { rows: existingDoc } = await pool.query(`SELECT id FROM public.ng_documents WHERE id=$1`, [doc.id]);
-      if (existingDoc.length) continue;
+      const targetKbId = doc.kb_id;
+      const { rows: existingDoc } = await pool.query(`SELECT id, kb_id FROM public.ng_documents WHERE id=$1`, [doc.id]);
+      if (existingDoc.length && existingDoc[0].kb_id === targetKbId) continue;
+      if (existingDoc.length) {
+        await pool.query(`DELETE FROM public.ng_documents WHERE id=$1`, [doc.id]);
+      }
 
       const buf = Buffer.from(doc.content, 'utf8');
       const fileHash = createHash('sha256').update(buf).digest('hex');
@@ -459,7 +586,7 @@ export async function seedHrDemo(databaseUrl = DEFAULT_DB_URL) {
         [
           doc.id,
           projectId,
-          kbId,
+          targetKbId,
           doc.filename,
           buf.length,
           parsed.pageCount,
@@ -478,7 +605,7 @@ export async function seedHrDemo(databaseUrl = DEFAULT_DB_URL) {
           [
             `chk_${doc.id}_${ch.chunk_index}`,
             projectId,
-            kbId,
+            targetKbId,
             doc.id,
             ch.page_no,
             ch.chunk_index,
@@ -494,24 +621,26 @@ export async function seedHrDemo(databaseUrl = DEFAULT_DB_URL) {
     }
 
     // 7. Seed 2 Isolated HR MCP Services (HR Admin vs All-Employee Policy Self-Service)
+    const allKbIds = HR_KNOWLEDGE_BASES.map((k) => k.id);
+    const employeeKbIds = HR_KNOWLEDGE_BASES.filter((k) => k.audience === 'all_employees').map((k) => k.id);
     const mcpGroups = [
       [
         'pub_hr_admin_mcp',
         'HR 经营分析与审批 MCP',
-        '面向内功台 HR 专属应用、HRBP 桌面端与 Cursor：开放组织问数（自动脱敏）、驾驶舱指标、制度溯源及待审批单起草能力。',
+        '面向内功台 HR 专属应用、HRBP 桌面端与 Cursor：开放组织问数（自动脱敏）、驾驶舱指标、全部 4 个知识库溯源及待审批单起草能力。',
         'ngk_hr_admin_2026',
         ['ask_data', 'ask_doc'],
         [dsId],
-        [kbId],
+        allKbIds,
       ],
       [
         'pub_hr_employee_mcp',
-        '全员制度自助问答 MCP',
-        '面向全员内功台 / Octop 自助助手：严格仅开放人事制度问答与在职证明/休假自助申请，完全隔离花名册与薪酬数据。',
+        '全员制度与新人答疑 MCP',
+        '面向全员内功台 / Octop 自助助手：开放新人入职答疑、考勤与薪酬全员知识库及证明/休假申请，彻底隔离花名册、薪酬与 HR 内部库。',
         'ngk_hr_employee_2026',
         ['ask_doc'],
         [],
-        [kbId],
+        employeeKbIds,
       ],
     ];
     for (const [id, name, desc, apiKey, modes, dsIds, kbIds] of mcpGroups) {
@@ -583,7 +712,7 @@ export async function seedHrDemo(databaseUrl = DEFAULT_DB_URL) {
       );
     }
 
-    console.log('[NeiGong-HR] Clean-room demo seed complete (星河数智科技 · 32 fictional employees · 3 policies · 2 isolated MCPs).');
+    console.log('[NeiGong-HR] Clean-room demo seed complete (星河数智科技 · 32 fictional employees · 4 KBs / 6 docs · 2 isolated MCPs).');
   } finally {
     await pool.end();
   }

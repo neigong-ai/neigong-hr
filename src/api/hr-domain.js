@@ -16,7 +16,63 @@ const REQUEST_TYPE_META = {
 const HR_DATA_INTENT_RE =
   /部门|人数|在岗|编制|执行率|离职率|试用期|合同|花名册|出勤|考勤率|加班|绩效|职级|薪资|薪酬|人均|平均|工龄|司龄|多少人|几人|名单|汇总|统计|排名|对比|趋势|占比|前\s*\d+|top\s*\d+/i;
 const HR_POLICY_INTENT_RE =
-  /制度|规定|办法|规范|标准|流程|审批|条件|年假|病假|婚假|产假|陪产假|育儿假|调休|打卡|迟到|加班费|补贴|晋升|调薪|转正|离职|证明|怎么申请|多少天|上限|扣除|试用期考核|福利/i;
+  /制度|规定|办法|规范|标准|流程|审批|条件|年假|病假|婚假|产假|陪产假|育儿假|调休|打卡|迟到|加班费|补贴|晋升|调薪|转正|离职|证明|怎么申请|多少天|上限|扣除|试用期考核|福利|新人|入职|报到|工牌|导师|mentor|vpn|邮箱|发薪日|五险一金|报销|餐补|打车/i;
+
+const ONBOARDING_CHECKLIST = [
+  {
+    key: 'badge_it',
+    stage: 'Day 1 · 报到日',
+    title: '领取工牌、办公电脑并开通公司邮箱与 VPN',
+    desc: '携带身份证与体检报告至前台办理报到；登录统一 SSO 激活飞书、企业邮箱与内网 VPN。',
+    qa_prompt: '新员工报到第一天需要带什么材料？工牌、电脑和 VPN 怎么领取和开通？',
+  },
+  {
+    key: 'mentor_sync',
+    stage: 'Week 1 · 融入期',
+    title: '与直属主管及入职导师（Mentor）完成首次 1-on-1',
+    desc: '确认团队职责分工、代码/文档协作规范，并明确试用期前 30 天的小目标。',
+    qa_prompt: '公司的新员工导师制（Mentor）怎么安排？试用期 30/60/90 天有什么目标要求？',
+  },
+  {
+    key: 'attendance_rules',
+    stage: 'Week 1 · 融入期',
+    title: '熟悉弹性打卡窗口、年假及报销餐补规则',
+    desc: '了解 09:00–10:00 弹性考勤、加班打车券与餐补申请路径，避免考勤异常。',
+    qa_prompt: '弹性打卡时间、加班餐补、打车券和差旅报销怎么使用？',
+  },
+  {
+    key: 'comp_benefits',
+    stage: 'Week 2 · 熟悉期',
+    title: '核对发薪日、工资卡登记与五险一金缴纳时间',
+    desc: '在入职 5 个工作日内提交招商银行工资卡信息，了解每月 10 日发薪及 12% 公积金标准。',
+    qa_prompt: '新员工什么时候发工资？五险一金什么时候开始缴纳、比例是多少？',
+  },
+  {
+    key: 'security_compliance',
+    stage: 'Month 1 · 规范期',
+    title: '完成信息安全与数据保密红线学习',
+    desc: '严禁将公司源码、客户或同事个人信息外传至外部公共网盘或非授权工具。',
+    qa_prompt: '新员工在办公电脑、文档权限和信息安全方面有哪些必须遵守的规范？',
+  },
+  {
+    key: 'probation_review',
+    stage: 'Month 3–6 · 转正期',
+    title: '准备试用期述职报告与转正评估',
+    desc: '试用期满前 15 天提交述职材料，由直属主管与 HRBP 启动转正审批流程。',
+    qa_prompt: '试用期有多长？转正考核流程和提前转正条件是什么？',
+  },
+];
+
+const ONBOARDING_FAQS = [
+  { title: '报到材料与工牌/VPN 开通', tag: 'Day 1', question: '新员工报到第一天需要带什么材料？工牌、电脑和 VPN 怎么领取和开通？' },
+  { title: '发薪日与五险一金比例', tag: '薪酬福利', question: '新员工什么时候发工资？五险一金什么时候开始缴纳、比例是多少？' },
+  { title: '试用期能请年假/病假吗？', tag: '考勤休假', question: '试用期员工可以请年假或带薪病假吗？请假怎么审批？' },
+  { title: '导师制（Mentor）与 30/60/90 天目标', tag: '成长融入', question: '公司的新员工导师制（Mentor）怎么安排？试用期 30/60/90 天有什么目标要求？' },
+  { title: '加班餐补、打车券与班车', tag: '行政福利', question: '晚上加班到几点可以领餐补和免费打车券？标准是多少？' },
+  { title: 'IT 故障报修与软件采购申请', tag: '办公支持', question: '办公电脑故障或需要申请付费开发/设计软件怎么提工单？' },
+  { title: '试用期转正评估与提前转正', tag: '转正必看', question: '试用期有多长？转正考核流程和提前转正条件是什么？' },
+  { title: '在职证明与日常报销怎么走？', tag: '常用办事', question: '新员工怎么开在职证明？日常费用报销多久打款？' },
+];
 
 function maskEmployeeRow(row) {
   if (!row) return null;
@@ -323,7 +379,83 @@ function parseMultipartFile(req) {
   });
 }
 
-async function runHrHybridAsk(ctx, pool, { projectId, userId, sessionId, question, mode = 'auto' }) {
+async function listScopedKnowledgeBases(pool, projectId, { includeHrOnly = false } = {}) {
+  const { rows } = await pool.query(
+    `SELECT k.id, k.project_id, k.name, k.description, k.parse_strategy, k.created_at, k.updated_at,
+            COALESCE(p.category, '通用制度') AS category,
+            COALESCE(p.audience, 'all_employees') AS audience,
+            COALESCE(p.sort_order, 100) AS sort_order,
+            (SELECT count(*)::int FROM public.ng_documents d WHERE d.kb_id = k.id) AS doc_count,
+            (SELECT count(*)::int FROM public.ng_doc_chunks c WHERE c.kb_id = k.id) AS chunk_count,
+            (SELECT COALESCE(SUM(d.page_count), 0)::int FROM public.ng_documents d WHERE d.kb_id = k.id) AS total_pages
+     FROM public.ng_knowledge_bases k
+     LEFT JOIN public.hr_kb_profiles p ON p.kb_id = k.id
+     WHERE k.project_id = $1
+     ${includeHrOnly ? '' : "AND COALESCE(p.audience, 'all_employees') = 'all_employees'"}
+     ORDER BY COALESCE(p.sort_order, 100) ASC, k.created_at ASC`,
+    [projectId],
+  );
+  return rows;
+}
+
+async function runEmployeeScopedPolicyAsk(ctx, pool, { projectId, userId, question, kbId = '' }) {
+  const allowedKbs = await listScopedKnowledgeBases(pool, projectId, { includeHrOnly: false });
+  const allowedIds = new Set(allowedKbs.map((k) => k.id));
+
+  if (kbId) {
+    if (!allowedIds.has(kbId)) {
+      throw Object.assign(new Error('权限不足：该知识库仅限 HR 内部访问，普通员工无权检索'), { status: 403 });
+    }
+    const out = await ctx.neigongAgent.askDoc({ projectId, userId, sessionId: null, question, kbId });
+    return { ...out, kb_id: kbId, allowed_kb_count: allowedKbs.length };
+  }
+
+  // Search across all employee-visible KBs only (NEVER leaks hr_only chunks!)
+  const perKbResults = await Promise.all(
+    allowedKbs.map(async (kb) => {
+      const hits = await ctx.neigongAgent.toolSearchDocChunks({
+        project_id: projectId,
+        kb_id: kb.id,
+        query: question,
+        top_k: 3,
+      });
+      return (hits.hits || []).map((h) => ({ ...h, kb_id: kb.id, kb_name: kb.name }));
+    }),
+  );
+
+  const merged = perKbResults
+    .flat()
+    .filter((h) => Number(h.score || 0) > 0)
+    .sort((a, b) => Number(b.score || 0) - Number(a.score || 0))
+    .slice(0, 4);
+
+  if (!merged.length) {
+    return {
+      content: '未在面向全员开放的知识库中找到直接匹配的制度或新人答疑条款，建议切换具体知识库（如「新人入职与答疑手册」）或联系 HRBP 人工咨询。',
+      citations: [],
+      followups: ['新员工报到第一天需要带什么材料？', '法定年假和司龄福利年假怎么计算？'],
+      trace: [{ step: 1, tool: 'employee_kb_scope_guard', summary: `已限定仅检索 ${allowedKbs.length} 个全员可见知识库（已隔离 HR 内部库）` }],
+    };
+  }
+
+  // Prefer calling askDoc on the top-matched employee-visible KB so LLM synthesis & citation formatting stay consistent
+  const topKbId = merged[0].kb_id;
+  const out = await ctx.neigongAgent.askDoc({ projectId, userId, sessionId: null, question, kbId: topKbId });
+  // Ensure citations only reference allowed KBs
+  const safeCitations = (out.citations || []).filter((c) => !c.kb_id || allowedIds.has(c.kb_id));
+  return {
+    ...out,
+    citations: safeCitations,
+    matched_kb_id: topKbId,
+    matched_kb_name: merged[0].kb_name,
+    trace: [
+      { step: 0, tool: 'employee_kb_scope_guard', summary: `安全隔离守卫：仅检索 ${allowedKbs.length} 个全员可见知识库，最佳命中「${merged[0].kb_name}」` },
+      ...(out.trace || []),
+    ],
+  };
+}
+
+async function runHrHybridAsk(ctx, pool, { projectId, userId, sessionId, question, mode = 'auto', kbId = '' }) {
   const q = String(question || '').trim();
   const bridgeCfg = await loadRemoteBridgeConfig(pool);
 
@@ -353,7 +485,7 @@ async function runHrHybridAsk(ctx, pool, { projectId, userId, sessionId, questio
   // Embedded standalone mode: HR-domain smart router on bundled neigong-data runtime
   const agent = ctx.neigongAgent;
   if (mode === 'ask_doc') {
-    const out = await agent.askDoc({ projectId, userId, sessionId, question: q });
+    const out = await agent.askDoc({ projectId, userId, sessionId, question: q, kbId: kbId || undefined });
     return { ...out, routed_mode: 'ask_doc', engine_mode: 'embedded' };
   }
   if (mode === 'ask_data') {
@@ -367,7 +499,7 @@ async function runHrHybridAsk(ctx, pool, { projectId, userId, sessionId, questio
   if (hasData && hasPolicy) {
     const [dataRes, docRes] = await Promise.all([
       agent.askData({ projectId, userId, sessionId, question: q }),
-      agent.askDoc({ projectId, userId, sessionId, question: q }),
+      agent.askDoc({ projectId, userId, sessionId, question: q, kbId: kbId || undefined }),
     ]);
     const combinedContent = [
       `### 人事数据实时分析\n${dataRes.content}`,
@@ -391,10 +523,10 @@ async function runHrHybridAsk(ctx, pool, { projectId, userId, sessionId, questio
   }
 
   if (hasPolicy && !hasData) {
-    const out = await agent.askDoc({ projectId, userId, sessionId, question: q });
+    const out = await agent.askDoc({ projectId, userId, sessionId, question: q, kbId: kbId || undefined });
     return {
       ...out,
-      trace: [{ step: 0, tool: 'hr_intent_router', duration_ms: 1, summary: '识别为人事制度问答，调度制度知识库混合检索' }, ...(out.trace || [])],
+      trace: [{ step: 0, tool: 'hr_intent_router', duration_ms: 1, summary: '识别为人事制度/新人答疑问答，调度制度知识库混合检索' }, ...(out.trace || [])],
       routed_mode: 'ask_doc',
       engine_mode: 'embedded',
     };
@@ -933,6 +1065,130 @@ export function createHrDomainPlugin({ pool }) {
         return ok(res, { items: rows });
       });
 
+      // ==================== 4.5 Multi-KB Management & New-Hire Onboarding ====================
+      reg('GET', '/api/hr/knowledge-bases', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        const items = await listScopedKnowledgeBases(pool, hrCtx.projectId, { includeHrOnly: hrCtx.isHrManager });
+        return ok(res, { items });
+      });
+
+      reg('POST', '/api/hr/knowledge-bases', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const body = await readJsonBody(req);
+        const name = String(body.name || '').trim();
+        if (!name) return fail(res, 422, '请输入知识库名称');
+        const id = `kb_hr_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+        const category = String(body.category || '专题制度').trim();
+        const audience = body.audience === 'hr_only' ? 'hr_only' : 'all_employees';
+        const sortOrder = Number(body.sort_order ?? 50);
+
+        await pool.query(
+          `INSERT INTO public.ng_knowledge_bases (id, project_id, name, description, parse_strategy, created_by)
+           VALUES ($1,$2,$3,$4,'pageindex_hybrid',$5)`,
+          [id, hrCtx.projectId, name, String(body.description || '').trim(), hrCtx.userId],
+        );
+        await pool.query(
+          `INSERT INTO public.hr_kb_profiles (kb_id, project_id, category, audience, sort_order)
+           VALUES ($1,$2,$3,$4,$5)`,
+          [id, hrCtx.projectId, category, audience, sortOrder],
+        );
+        await writeAuditLog(pool, {
+          projectId: hrCtx.projectId,
+          actorId: hrCtx.userId,
+          actorName: hrCtx.user.full_name || hrCtx.username,
+          actorRole: hrCtx.hrRole,
+          action: 'kb.create',
+          targetType: 'knowledge_base',
+          targetId: id,
+          summary: `新建人事知识库「${name}」（分类：${category}，可见范围：${audience === 'hr_only' ? '仅 HR 内部可见' : '全员可见'}）`,
+        });
+        const items = await listScopedKnowledgeBases(pool, hrCtx.projectId, { includeHrOnly: true });
+        return ok(res, items.find((x) => x.id === id) || { id, name, category, audience }, '知识库已创建', 201);
+      });
+
+      reg('PUT', '/api/hr/knowledge-bases/:kbId', async (req, res, params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const body = await readJsonBody(req);
+        const { rows } = await pool.query(
+          `SELECT * FROM public.ng_knowledge_bases WHERE id=$1 AND project_id=$2`,
+          [params.kbId, hrCtx.projectId],
+        );
+        if (!rows.length) return fail(res, 404, '知识库不存在');
+        const cur = rows[0];
+        const nextName = body.name !== undefined ? String(body.name).trim() || cur.name : cur.name;
+        const nextDesc = body.description !== undefined ? String(body.description) : cur.description;
+        await pool.query(
+          `UPDATE public.ng_knowledge_bases SET name=$3, description=$4, updated_at=now() WHERE id=$1 AND project_id=$2`,
+          [params.kbId, hrCtx.projectId, nextName, nextDesc],
+        );
+        const audience = body.audience === 'hr_only' ? 'hr_only' : body.audience === 'all_employees' ? 'all_employees' : null;
+        await pool.query(
+          `INSERT INTO public.hr_kb_profiles (kb_id, project_id, category, audience, sort_order, updated_at)
+           VALUES ($1,$2,$3,$4,$5,now())
+           ON CONFLICT (kb_id) DO UPDATE SET
+             category = COALESCE(NULLIF($3, ''), public.hr_kb_profiles.category),
+             audience = COALESCE($6, public.hr_kb_profiles.audience),
+             updated_at = now()`,
+          [params.kbId, hrCtx.projectId, String(body.category || '通用制度'), audience || 'all_employees', Number(body.sort_order ?? 50), audience],
+        );
+        const items = await listScopedKnowledgeBases(pool, hrCtx.projectId, { includeHrOnly: true });
+        return ok(res, items.find((x) => x.id === params.kbId), '知识库设置已更新');
+      });
+
+      reg('DELETE', '/api/hr/knowledge-bases/:kbId', async (req, res, params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        await pool.query(`DELETE FROM public.ng_knowledge_bases WHERE id=$1 AND project_id=$2`, [params.kbId, hrCtx.projectId]);
+        await writeAuditLog(pool, {
+          projectId: hrCtx.projectId,
+          actorId: hrCtx.userId,
+          actorName: hrCtx.user.full_name || hrCtx.username,
+          actorRole: hrCtx.hrRole,
+          action: 'kb.delete',
+          targetType: 'knowledge_base',
+          targetId: params.kbId,
+          summary: `删除人事知识库 ${params.kbId}`,
+        });
+        return ok(res, { id: params.kbId }, '知识库已删除');
+      });
+
+      reg('GET', '/api/hr/portal/onboarding', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        const { rows } = await pool.query(
+          `SELECT completed_keys FROM public.hr_onboarding_progress WHERE user_id=$1 LIMIT 1`,
+          [hrCtx.userId],
+        );
+        const completedKeys = Array.isArray(rows[0]?.completed_keys) ? rows[0].completed_keys : [];
+        const kbs = await listScopedKnowledgeBases(pool, hrCtx.projectId, { includeHrOnly: false });
+        const onboardingKb = kbs.find((k) => k.id === 'kb_hr_onboarding' || k.category === '新人答疑') || kbs[0] || null;
+        return ok(res, {
+          onboarding_kb_id: onboardingKb?.id || '',
+          onboarding_kb_name: onboardingKb?.name || '新人入职与答疑手册',
+          checklist: ONBOARDING_CHECKLIST.map((item) => ({
+            ...item,
+            completed: completedKeys.includes(item.key),
+          })),
+          completed_keys: completedKeys,
+          faqs: ONBOARDING_FAQS,
+        });
+      });
+
+      reg('PUT', '/api/hr/portal/onboarding', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        const body = await readJsonBody(req);
+        const validKeys = new Set(ONBOARDING_CHECKLIST.map((x) => x.key));
+        const nextKeys = [...new Set((Array.isArray(body.completed_keys) ? body.completed_keys : []).filter((k) => validKeys.has(k)))];
+        await pool.query(
+          `INSERT INTO public.hr_onboarding_progress (user_id, completed_keys, updated_at)
+           VALUES ($1, $2::jsonb, now())
+           ON CONFLICT (user_id) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = now()`,
+          [hrCtx.userId, JSON.stringify(nextKeys)],
+        );
+        return ok(res, { completed_keys: nextKeys }, '新人入职清单进度已保存');
+      });
+
       // ==================== 5. HR Hybrid Assistant & Employee Portal Q&A ====================
       reg('POST', '/api/hr/assistant/ask', async (req, res, _params, url) => {
         const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
@@ -941,6 +1197,7 @@ export function createHrDomainPlugin({ pool }) {
         const question = String(body.question || '').trim();
         if (!question) return fail(res, 422, '请输入人事提问内容');
         const mode = String(body.mode || 'auto');
+        const kbId = String(body.kb_id || '').trim();
 
         let sessionId = String(body.session_id || '').trim();
         if (!sessionId) {
@@ -964,6 +1221,7 @@ export function createHrDomainPlugin({ pool }) {
           sessionId,
           question,
           mode,
+          kbId,
         });
 
         const asstMsgId = `hmsg_${randomUUID().replace(/-/g, '').slice(0, 14)}`;
@@ -1003,19 +1261,19 @@ export function createHrDomainPlugin({ pool }) {
         });
       });
 
-      // Employee Self-Service Policy Q&A (STRICTLY policy KB only — zero SQL access!)
+      // Employee Self-Service Policy & New-Hire Q&A (STRICTLY all_employees KBs only — zero SQL & zero hr_only KBs!)
       reg('POST', '/api/hr/portal/ask', async (req, res, _params, url) => {
         const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
         const body = await readJsonBody(req);
         const question = String(body.question || '').trim();
-        if (!question) return fail(res, 422, '请输入您想咨询的制度或流程问题');
+        if (!question) return fail(res, 422, '请输入您想咨询的制度或新人答疑问题');
+        const kbId = String(body.kb_id || '').trim();
 
-        const out = await runHrHybridAsk(ctx, pool, {
+        const out = await runEmployeeScopedPolicyAsk(ctx, pool, {
           projectId: hrCtx.projectId,
           userId: hrCtx.userId,
-          sessionId: null,
           question,
-          mode: 'ask_doc',
+          kbId,
         });
 
         return ok(res, {
@@ -1023,7 +1281,8 @@ export function createHrDomainPlugin({ pool }) {
           citations: out.citations || [],
           followups: out.followups || [],
           trace: out.trace || [],
-          scope_notice: '全员自助门户仅检索已公开的人事制度文档库，严禁访问组织花名册或薪酬数据。',
+          matched_kb_name: out.matched_kb_name || '',
+          scope_notice: '全员自助门户仅检索「全员可见」的人事制度与新人答疑知识库，严格隔离花名册、薪酬与 HR 内部指引。',
         });
       });
 
@@ -1117,21 +1376,35 @@ export function createHrDomainPlugin({ pool }) {
         {
           name: 'hr_ask_policy',
           requiredScope: 'ask_doc',
-          description: '查询企业人事制度知识库（考勤休假、薪酬晋升、入转调离等），返回带文档名称与页码角标的依据。',
+          description: '查询企业人事制度知识库（支持按 kb_id 指定知识库；全员令牌自动隔离 HR 内部库），返回带文档名称与页码角标的依据。',
           inputSchema: {
             type: 'object',
-            properties: { question: { type: 'string', description: '人事制度或流程问题' } },
+            properties: {
+              question: { type: 'string', description: '人事制度或流程问题' },
+              kb_id: { type: 'string', description: '可选：指定知识库 ID（如 kb_hr_onboarding / kb_hr_attendance / kb_hr_compensation）' },
+            },
+            required: ['question'],
+          },
+        },
+        {
+          name: 'hr_onboarding_qa',
+          requiredScope: 'ask_doc',
+          description: '新人入职专属答疑：检索「新人入职与答疑手册」知识库，解答报到材料、工牌/VPN、导师制、试用期目标、发薪日与报销等高频新人问题。',
+          inputSchema: {
+            type: 'object',
+            properties: { question: { type: 'string', description: '新员工入职答疑问题' } },
             required: ['question'],
           },
         },
         {
           name: 'hr_search_policies',
           requiredScope: 'ask_doc',
-          description: '按关键词在人事制度知识库中执行混合检索，返回匹配度最高的制度分段与页码。',
+          description: '按关键词在人事制度知识库中执行混合检索，返回匹配度最高的制度分段与页码（全员令牌自动隔离 HR 内部库）。',
           inputSchema: {
             type: 'object',
             properties: {
               query: { type: 'string', description: '检索关键词' },
+              kb_id: { type: 'string', description: '可选：限定知识库 ID' },
               top_k: { type: 'number', description: '返回条数（默认 5）' },
             },
             required: ['query'],
@@ -1240,16 +1513,54 @@ export function createHrDomainPlugin({ pool }) {
             structured = await runHrHybridAsk(ctx, pool, { projectId, userId: null, sessionId: null, question: String(args.question || ''), mode: 'ask_data' });
             textSummary = structured.content || '';
           } else if (toolName === 'hr_ask_policy') {
-            structured = await runHrHybridAsk(ctx, pool, { projectId, userId: null, sessionId: null, question: String(args.question || ''), mode: 'ask_doc' });
+            const reqKbId = String(args.kb_id || '').trim();
+            if (!scopes.includes('ask_data')) {
+              try {
+                structured = await runEmployeeScopedPolicyAsk(ctx, pool, { projectId, userId: null, question: String(args.question || ''), kbId: reqKbId });
+              } catch (e) {
+                if (e.status === 403) return rpcErr(id, -32003, e.message);
+                throw e;
+              }
+            } else {
+              structured = await runHrHybridAsk(ctx, pool, { projectId, userId: null, sessionId: null, question: String(args.question || ''), mode: 'ask_doc', kbId: reqKbId });
+            }
+            textSummary = structured.content || '';
+          } else if (toolName === 'hr_onboarding_qa') {
+            structured = await runEmployeeScopedPolicyAsk(ctx, pool, {
+              projectId,
+              userId: null,
+              question: String(args.question || ''),
+              kbId: 'kb_hr_onboarding',
+            });
             textSummary = structured.content || '';
           } else if (toolName === 'hr_search_policies') {
-            const hits = await ctx.neigongAgent.toolSearchDocChunks({
-              project_id: projectId,
-              query: String(args.query || ''),
-              top_k: Number(args.top_k || 5),
-            });
-            structured = hits;
-            textSummary = (hits.hits || []).map((h, i) => `[${i + 1}] 《${h.filename}》P${h.page_no}：${h.snippet}`).join('\n') || '未检索到匹配的制度段落';
+            const reqKbId = String(args.kb_id || '').trim();
+            if (!scopes.includes('ask_data')) {
+              const allowedKbs = await listScopedKnowledgeBases(pool, projectId, { includeHrOnly: false });
+              const allowedIds = new Set(allowedKbs.map((k) => k.id));
+              if (reqKbId && !allowedIds.has(reqKbId)) {
+                return rpcErr(id, -32003, '权限不足：全员 MCP 令牌禁止检索 HR 内部知识库');
+              }
+              const targetIds = reqKbId ? [reqKbId] : [...allowedIds];
+              const allHits = (
+                await Promise.all(
+                  targetIds.map((kid) => ctx.neigongAgent.toolSearchDocChunks({ project_id: projectId, kb_id: kid, query: String(args.query || ''), top_k: Number(args.top_k || 5) })),
+                )
+              ).flatMap((r) => r.hits || []);
+              allHits.sort((a, b) => Number(b.score || 0) - Number(a.score || 0));
+              const topHits = allHits.slice(0, Number(args.top_k || 5));
+              structured = { hits: topHits };
+              textSummary = topHits.map((h, i) => `[${i + 1}] 《${h.filename}》P${h.page_no}：${h.snippet}`).join('\n') || '未检索到匹配的制度段落';
+            } else {
+              const hits = await ctx.neigongAgent.toolSearchDocChunks({
+                project_id: projectId,
+                kb_id: reqKbId || undefined,
+                query: String(args.query || ''),
+                top_k: Number(args.top_k || 5),
+              });
+              structured = hits;
+              textSummary = (hits.hits || []).map((h, i) => `[${i + 1}] 《${h.filename}》P${h.page_no}：${h.snippet}`).join('\n') || '未检索到匹配的制度段落';
+            }
           } else if (toolName === 'hr_cockpit_summary') {
             structured = await computeHrOverview(pool, projectId);
             const k = structured.kpis;

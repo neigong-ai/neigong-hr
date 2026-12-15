@@ -78,6 +78,47 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
     assert.equal(empForbiddenChange.status, 403);
 
     // Employee CAN use policy portal & submit self-service employment_cert
+    const adminKbs = await apiJson(baseUrl, '/api/hr/knowledge-bases', { token: adminToken });
+    assert.equal(adminKbs.status, 200);
+    assert.ok(adminKbs.json.data.items.length >= 4, 'HR admin must see all 4 HR KBs');
+    assert.ok(adminKbs.json.data.items.some((k) => k.id === 'kb_hr_internal_sop' && k.audience === 'hr_only'));
+
+    const empKbs = await apiJson(baseUrl, '/api/hr/knowledge-bases', { token: empToken });
+    assert.equal(empKbs.status, 200);
+    assert.equal(empKbs.json.data.items.some((k) => k.audience === 'hr_only'), false, 'Employee must NEVER see hr_only KBs');
+    assert.ok(empKbs.json.data.items.some((k) => k.id === 'kb_hr_onboarding'), 'Employee must see New-Hire Onboarding KB');
+
+    // Employee attempting to query hr_only KB directly MUST get 403
+    const empInternalKbTry = await apiJson(baseUrl, '/api/hr/portal/ask', {
+      method: 'POST',
+      token: empToken,
+      body: { question: 'PIP 绩效改进流程是什么？', kb_id: 'kb_hr_internal_sop' },
+    });
+    assert.equal(empInternalKbTry.status, 403);
+
+    // New-Hire Onboarding checklist & Q&A
+    const obGet = await apiJson(baseUrl, '/api/hr/portal/onboarding', { token: empToken });
+    assert.equal(obGet.status, 200);
+    assert.equal(obGet.json.data.onboarding_kb_id, 'kb_hr_onboarding');
+    assert.ok(obGet.json.data.checklist.length >= 6);
+    assert.ok(obGet.json.data.faqs.length >= 8);
+
+    const obSave = await apiJson(baseUrl, '/api/hr/portal/onboarding', {
+      method: 'PUT',
+      token: empToken,
+      body: { completed_keys: ['badge_it', 'mentor_sync'] },
+    });
+    assert.equal(obSave.status, 200);
+    assert.deepEqual(obSave.json.data.completed_keys, ['badge_it', 'mentor_sync']);
+
+    const obAsk = await apiJson(baseUrl, '/api/hr/portal/ask', {
+      method: 'POST',
+      token: empToken,
+      body: { question: '新员工报到第一天需要带什么材料？工牌和 VPN 怎么开通？', kb_id: 'kb_hr_onboarding' },
+    });
+    assert.equal(obAsk.status, 200);
+    assert.ok((obAsk.json.data.citations || []).length > 0, 'Onboarding Q&A must return citations');
+
     const portalAsk = await apiJson(baseUrl, '/api/hr/portal/ask', {
       method: 'POST',
       token: empToken,
@@ -85,6 +126,27 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
     });
     assert.equal(portalAsk.status, 200);
     assert.ok((portalAsk.json.data.citations || []).length > 0, 'Portal Q&A must return policy citations');
+
+    // Multi-KB CRUD by HR Admin
+    const newKb = await apiJson(baseUrl, '/api/hr/knowledge-bases', {
+      method: 'POST',
+      token: adminToken,
+      body: { name: '临时校招问答库', category: '校园招聘', audience: 'all_employees', description: '测试新建知识库' },
+    });
+    assert.equal(newKb.status, 201);
+    const createdKbId = newKb.json.data.id;
+    const updKb = await apiJson(baseUrl, `/api/hr/knowledge-bases/${createdKbId}`, {
+      method: 'PUT',
+      token: adminToken,
+      body: { audience: 'hr_only' },
+    });
+    assert.equal(updKb.status, 200);
+    assert.equal(updKb.json.data.audience, 'hr_only');
+    const delKb = await apiJson(baseUrl, `/api/hr/knowledge-bases/${createdKbId}`, {
+      method: 'DELETE',
+      token: adminToken,
+    });
+    assert.equal(delKb.status, 200);
 
     const empCertReq = await apiJson(baseUrl, '/api/hr/approvals', {
       method: 'POST',
@@ -218,7 +280,32 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
     });
     assert.equal(mcpEmpList.status, 200);
     const empTools = mcpEmpList.json.result.tools.map((t) => t.name);
-    assert.deepEqual(empTools.sort(), ['hr_ask_policy', 'hr_propose_change', 'hr_search_policies']);
+    assert.deepEqual(empTools.sort(), ['hr_ask_policy', 'hr_onboarding_qa', 'hr_propose_change', 'hr_search_policies']);
+
+    const mcpOnboarding = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+      method: 'POST',
+      token: 'ngk_hr_employee_2026',
+      body: {
+        jsonrpc: '2.0',
+        id: 31,
+        method: 'tools/call',
+        params: { name: 'hr_onboarding_qa', arguments: { question: 'VPN 怎么登录？报到带什么材料？' } },
+      },
+    });
+    assert.equal(mcpOnboarding.status, 200);
+    assert.ok((mcpOnboarding.json.result.structuredContent.citations || []).length > 0);
+
+    const mcpEmpBlockedInternalKb = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+      method: 'POST',
+      token: 'ngk_hr_employee_2026',
+      body: {
+        jsonrpc: '2.0',
+        id: 32,
+        method: 'tools/call',
+        params: { name: 'hr_ask_policy', arguments: { question: 'PIP 流程', kb_id: 'kb_hr_internal_sop' } },
+      },
+    });
+    assert.equal(mcpEmpBlockedInternalKb.json.error.code, -32003);
 
     const mcpEmpBlocked = await apiJson(baseUrl, '/api/hr/mcp/v1', {
       method: 'POST',
