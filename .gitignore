@@ -1,0 +1,8 @@
+node_modules/
+webui/node_modules/
+webui/dist/
+.local/
+.env
+.env.local
+*.log
+.DS_Store

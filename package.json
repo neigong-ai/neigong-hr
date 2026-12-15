@@ -1,0 +1,28 @@
+{
+  "name": "neigong-hr",
+  "private": false,
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "description": "NeiGong-HR — Standalone open-source AI HR Operating System (Hybrid HR Data + Policy RAG, Privacy Masking, Human-in-the-Loop Approvals, Employee Self-Service Portal & HR MCP Server) built on NeiGong-Data & DeepSeek DSH",
+  "type": "module",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node src/server/cli.js",
+    "build:web": "cd webui && npx vite build",
+    "start:local": "bash scripts/start-local.sh",
+    "seed:demo": "node scripts/seed-hr-demo.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "busboy": "1.6.0",
+    "neigong-data": "file:../neigong-data",
+    "pg": "8.16.3",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  }
+}

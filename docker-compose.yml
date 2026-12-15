@@ -1,0 +1,41 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: neigong
+      POSTGRES_PASSWORD: neigong_hr_dev_password
+      POSTGRES_DB: neigong_hr
+    volumes:
+      - neigong_hr_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U neigong -d neigong_hr"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  neigong-hr:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8095:8095"
+    environment:
+      NEIGONG_HR_HOST: 0.0.0.0
+      NEIGONG_HR_PORT: 8095
+      NEIGONG_HR_DATABASE_URL: postgres://neigong:neigong_hr_dev_password@postgres:5432/neigong_hr
+      NEIGONG_HR_JWT_SECRET: ${NEIGONG_HR_JWT_SECRET:-change-me-in-production}
+      # Optional: switch to remote decoupled NeiGong-Data MCP engine
+      NEIGONG_DATA_URL: ${NEIGONG_DATA_URL:-}
+      NEIGONG_DATA_PROJECT_ID: ${NEIGONG_DATA_PROJECT_ID:-}
+      NEIGONG_DATA_API_KEY: ${NEIGONG_DATA_API_KEY:-}
+    volumes:
+      - neigong_hr_uploads:/app/.local/uploads
+
+volumes:
+  neigong_hr_pgdata:
+  neigong_hr_uploads:

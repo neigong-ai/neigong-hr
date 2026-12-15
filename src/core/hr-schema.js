@@ -1,0 +1,104 @@
+import { ensureCoreSchema } from 'neigong-data';
+
+export const HR_SCHEMA_VERSION = '1.0.0';
+
+export const HR_SCHEMA_DDL = `
+CREATE SCHEMA IF NOT EXISTS hr_biz;
+
+CREATE TABLE IF NOT EXISTS hr_biz.departments (
+  dept_code TEXT PRIMARY KEY,
+  dept_name TEXT NOT NULL,
+  parent_code TEXT DEFAULT '',
+  leader_name TEXT NOT NULL DEFAULT '',
+  headcount_budget INT NOT NULL DEFAULT 10,
+  cost_center TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS hr_biz.employees (
+  emp_no TEXT PRIMARY KEY,
+  full_name TEXT NOT NULL,
+  username TEXT DEFAULT '',
+  dept_code TEXT NOT NULL REFERENCES hr_biz.departments(dept_code) ON UPDATE CASCADE,
+  job_title TEXT NOT NULL DEFAULT '',
+  job_level TEXT NOT NULL DEFAULT 'P6',
+  employment_type TEXT NOT NULL DEFAULT '正式',
+  status TEXT NOT NULL DEFAULT '在职',
+  city TEXT NOT NULL DEFAULT '北京',
+  hire_date DATE NOT NULL,
+  probation_end_date DATE,
+  contract_end_date DATE,
+  manager_name TEXT DEFAULT '',
+  phone TEXT DEFAULT '',
+  email TEXT DEFAULT '',
+  id_card TEXT DEFAULT '',
+  base_salary NUMERIC(12,2) NOT NULL DEFAULT 0,
+  perf_rating TEXT NOT NULL DEFAULT 'B+',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS hr_biz.attendance_monthly (
+  id SERIAL PRIMARY KEY,
+  emp_no TEXT NOT NULL REFERENCES hr_biz.employees(emp_no) ON DELETE CASCADE,
+  stat_month TEXT NOT NULL,
+  work_days INT NOT NULL DEFAULT 21,
+  actual_days NUMERIC(5,1) NOT NULL DEFAULT 21,
+  late_count INT NOT NULL DEFAULT 0,
+  leave_days NUMERIC(5,1) NOT NULL DEFAULT 0,
+  overtime_hours NUMERIC(6,1) NOT NULL DEFAULT 0,
+  UNIQUE(emp_no, stat_month)
+);
+
+CREATE TABLE IF NOT EXISTS public.hr_change_requests (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  request_type TEXT NOT NULL,
+  title TEXT NOT NULL,
+  target_emp_no TEXT DEFAULT '',
+  target_emp_name TEXT DEFAULT '',
+  requester_id TEXT DEFAULT '',
+  requester_name TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'web',
+  reason TEXT NOT NULL DEFAULT '',
+  before_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+  payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  status TEXT NOT NULL DEFAULT 'pending',
+  reviewer_id TEXT DEFAULT '',
+  reviewer_name TEXT DEFAULT '',
+  review_note TEXT DEFAULT '',
+  executed_summary TEXT DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  reviewed_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS public.hr_audit_logs (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  actor_id TEXT DEFAULT '',
+  actor_name TEXT NOT NULL DEFAULT '',
+  actor_role TEXT DEFAULT '',
+  action TEXT NOT NULL,
+  target_type TEXT NOT NULL DEFAULT '',
+  target_id TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  detail_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.hr_runtime_settings (
+  key TEXT PRIMARY KEY,
+  value_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_hr_emp_dept ON hr_biz.employees(dept_code);
+CREATE INDEX IF NOT EXISTS idx_hr_emp_status ON hr_biz.employees(status);
+CREATE INDEX IF NOT EXISTS idx_hr_att_month ON hr_biz.attendance_monthly(stat_month);
+CREATE INDEX IF NOT EXISTS idx_hr_req_project_status ON public.hr_change_requests(project_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_hr_audit_project ON public.hr_audit_logs(project_id, created_at DESC);
+`;
+
+export async function ensureHrSchema(pool) {
+  await ensureCoreSchema(pool);
+  await pool.query(HR_SCHEMA_DDL);
+}
