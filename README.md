@@ -18,20 +18,18 @@
 
 ## 1. 产品架构：独立 HR 后台 + 内功台原生自适应应用（双形态）
 
-企业在落地 AI 人力资源系统时，最常见的两个坑是：**直接拿通用大模型连库导致薪酬/身份证号泄露与 AI 误改主库**，或者 **简单用 iframe 把独立网站硬塞进企业桌面端导致双侧边栏、双登录与主题割裂**。
-
-**NeiGong-HR** 采用 **「独立开源 HR 后台 + 纯 MCP 驱动内功台原生插件」** 的双层解耦设计：
+**NeiGong-HR** 是专为人力资源部门设计的独立开源 AI 人力资源操作系统，采用 **「独立 HR 治理服务 + 标准 MCP 原生桌面插件」** 双层架构：既可独立部署供企业直接运行，也可通过标准 Streamable HTTP MCP 无缝接入 **内功台（DSH-NeiGong）**、**Octop** 或其他 AI 客户端。
 
 | 归属层 | 定位与交付形态 | 负责的核心能力 |
 | :--- | :--- | :--- |
-| **基础层：`NeiGong-HR` 独立服务**<br>（本仓库根目录，`:8095`） | **HR 资产治理后台 + 双通道 MCP 服务端**<br>（可独立运行给任意企业使用，也可对接远端 [NeiGong-Data](https://github.com/neigong-ai/neigong-data)） | • 人事主库（`hr_biz.*`）与 CSV/Excel 批量花名册导入<br>• 字段级 PII 脱敏策略（手机号/证件号/月薪仅聚合禁明细）<br>• **多知识库运营**：按专题建库、多格式原件解析与分段、独立配置 **`全员可见`** 与 **`仅 HR 内部可见`**<br>• 写前人工审批状态机（Human-in-the-Loop）与不可篡改审计日志<br>• 大模型接入与 **13 工具标准 Streamable HTTP MCP Server** |
-| **应用层：`@dsh-neigong/hr-app`**<br>（[neigong-app/](./neigong-app/README.md)，标准 `npm pack` 插件） | **内功台（DSH-NeiGong）原生自适应应用**<br>（**零 iframe、零硬编码 URL、零凭据落地**） | • 自动从内功台宿主 `ctx.tools` 发现当前员工获批的 `NeiGong-HR` MCP 连接，100% 跟随亮/暗双主题<br>• **按授权能力自动分身（Adaptive UI）**：<br>  — 普通员工/新人自动呈现「新人入职答疑 + 多知识库制度问答 + 在线办事与进度」<br>  — HR 部门成员在同一应用内自动解锁「经营驾驶舱 + 脱敏花名册 + 写前人工审批台」<br>• 支持原生对话框 **`/hr`** 斜杠命令与自然对话 MCP 工具富卡片渲染 |
+| **基础层：`NeiGong-HR` 独立服务**<br>（本仓库根目录，`:8095`） | **HR 资产治理后台 + 双通道 MCP 服务端**<br>（可独立运行，亦支持对接远端 [NeiGong-Data](https://github.com/neigong-ai/neigong-data)） | • 人事主库（`hr_biz.*`）与 CSV/Excel 批量花名册导入<br>• 字段级 PII 脱敏策略（手机号/证件号/月薪仅聚合禁明细）<br>• **多知识库运营**：按专题建库、多格式原件解析与分段、独立配置 **`全员可见`** 与 **`仅 HR 内部可见`**<br>• 写前人工审批状态机（Human-in-the-Loop）与不可篡改审计日志<br>• 大模型接入与 **13 工具标准 Streamable HTTP MCP Server** |
+| **应用层：`@dsh-neigong/hr-app`**<br>（[neigong-app/](./neigong-app/README.md)，标准 `npm pack` 插件） | **内功台（DSH-NeiGong）原生自适应应用**<br>（纯 MCP 协议驱动 · 零端侧凭据） | • 自动从内功台宿主 `ctx.tools` 发现当前员工获批的 `NeiGong-HR` MCP 连接，原生适配亮/暗双主题<br>• **按授权能力自动分身（Adaptive UI）**：<br>  — 普通员工/新人自动呈现「新人入职答疑 + 多知识库制度问答 + 在线办事与进度」<br>  — HR 部门成员在同一应用内自动解锁「经营驾驶舱 + 脱敏花名册 + 写前人工审批台」<br>• 支持原生对话框 **`/hr`** 斜杠命令与自然对话 MCP 工具富卡片渲染 |
 
 ---
 
 ## 2. 内功台原生应用实景（`@dsh-neigong/hr-app` 双角色自适应）
 
-> 零 iframe 嵌套，零独立登录页。同一个 `@dsh-neigong/hr-app` 插件根据内功台后台授予当前员工的 MCP 令牌自动切换视角；以下截图全部基于 100% 虚构示范企业「星河数智科技」真实 MCP 调用录制。
+> 同一个 `@dsh-neigong/hr-app` 原生插件依据内功台后台授予当前员工的 MCP 令牌自动切换视角；以下截图均基于 100% 虚构示范企业「星河数智科技」真实 MCP 调用录制。
 
 ### 全员 / 新人视角（仅获批全员 MCP · 自动隔离 HR 内部库与花名册）
 左侧原生对话直接输入 `/hr 新人:...` 获得《新人入职指南》带页码溯源答复；右侧「HR 服务台」仅显示 **新人答疑 / 制度问答 / 在线办事** 三个全员安全标签，内置 6 步入职通关清单与高频 FAQ：
@@ -124,7 +122,7 @@
 ```mermaid
 flowchart TB
   subgraph Clients["多端原生接入层"]
-    NGApp["内功台原生应用 @dsh-neigong/hr-app\n零 iframe · 自动识别全员/HR 角色分身 · /hr 斜杠命令"]
+    NGApp["内功台原生应用 @dsh-neigong/hr-app\n纯 MCP 驱动 · 自动识别全员/HR 角色分身 · /hr 斜杠命令"]
     HRWeb["NeiGong-HR 独立治理后台 (:8095)\n花名册导入 / 多知识库运营 / 审批台 / 模型治理"]
     ExtMCP["Octop / Cursor / 自研 Agent"]
   end

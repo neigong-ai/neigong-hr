@@ -18,7 +18,7 @@
 
 ## 1. Two-Layer Decoupled Architecture
 
-**NeiGong-HR** separates backend HR governance from employee-facing desktop UX cleanly — **zero iframe embedding, zero hardcoded URLs, zero client-side secrets**:
+**NeiGong-HR** cleanly decouples backend HR governance from employee-facing desktop UX via standard Streamable HTTP MCP — zero hardcoded URLs, zero client-side secrets:
 
 1. **Standalone HR Governance Server (`:8095`)**: Owns the `hr_biz.*` PostgreSQL schema, CSV/Excel roster import, PII column masking (`phone`, `id_card`, `base_salary`), **multi-knowledge-base governance** (`all_employees` vs `hr_only` visibility isolation), transactional Human-in-the-Loop (HITL) approvals + immutable audit logs, hybrid embedded/remote [NeiGong-Data](https://github.com/neigong-ai/neigong-data) runtime, and a **13-tool Dual-Scope Streamable HTTP MCP Server** (`POST /api/hr/mcp/v1`).
 2. **Native Adaptive NeiGong App Plugin (`@dsh-neigong/hr-app` in [`neigong-app/`](./neigong-app/README.md))**: A standard `npm pack` DSH plugin that auto-discovers authorized `NeiGong-HR` MCP tools from `ctx.tools` and **automatically adapts its UI to the user's permissions**:

@@ -1,6 +1,6 @@
 # `@dsh-neigong/hr-app` — 内功台 HR 服务台原生自适应应用
 
-面向内功台（DSH Neigong）的原生 HR 应用插件，100% 通过标准 Streamable HTTP MCP 驱动独立部署的 **`NeiGong-HR`** 服务端，**零 iframe、零硬编码 URL、零密钥落地**。
+面向内功台（DSH Neigong）的原生 HR 应用插件，纯标准 Streamable HTTP MCP 协议驱动独立部署的 **`NeiGong-HR`** 服务端，零硬编码 URL、零端侧密钥落地。
 
 ## 核心特点
 
