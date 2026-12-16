@@ -10,7 +10,7 @@
 [![Protocol](https://img.shields.io/badge/MCP-13%20Tools%20Dual--Scope-059669.svg)](#4-标准-hr-mcp-工具矩阵13-个工具--双通道物理隔离)
 [![NeiGong Plugin](https://img.shields.io/badge/NeiGong%20App-@dsh--neigong%2Fhr--app-0f172a.svg)](./neigong-app/README.md)
 
-简体中文 | [English](./README_EN.md)
+简体中文 | [English](./README_EN.md) | [结构化文档中心（01–09）](./docs/README.md)
 
 </div>
 
