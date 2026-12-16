@@ -851,6 +851,51 @@ export async function seedHrDemo(databaseUrl = DEFAULT_DB_URL) {
       }
     }
 
+    // 12. Seed Performance Review Cycles (2025-H2 Published + 2026-H1 Active Calibration)
+    await pool.query(
+      `INSERT INTO hr_biz.perf_cycles (id, title, period_code, status, start_date, end_date, target_dist_json, published_at, published_by)
+       VALUES
+       ('cyc_2025_h2', '2025-H2 年度绩效考核', '2025-H2', 'published', '2025-12-15', '2026-01-15', '{"S":10,"A":25,"B+":45,"B":15,"C":5}'::jsonb, '2026-01-20T10:00:00Z', '林舒 · 人力总监'),
+       ('cyc_2026_h1', '2026-H1 半年度绩效考核', '2026-H1', 'calibrating', '2026-06-15', '2026-07-15', '{"S":10,"A":25,"B+":45,"B":15,"C":5}'::jsonb, NULL, '')
+       ON CONFLICT (id) DO NOTHING`,
+    );
+
+    for (const emp of activeEmps) {
+      const rating = ['S', 'A', 'B+', 'B', 'C'].includes(emp.perf_rating) ? emp.perf_rating : 'B+';
+      const scoreMap = { S: 96, A: 90, 'B+': 84, B: 76, C: 62 };
+      const selfText = emp.emp_no === 'EMP002'
+        ? '主导完成核心网关鉴权与多租户隔离改造，线上零 P0 故障，辅导 2 名新人顺利度过试用期。'
+        : `按期完成 ${emp.job_title} 季度核心目标与跨团队协作交付。`;
+      const mgrText = emp.emp_no === 'EMP002'
+        ? '技术深度与工程质量表现突出，系统稳定性与安全规范推进扎实，建议保持并加强跨部门架构影响力。'
+        : '目标达成度良好，执行稳定可靠，建议下周期继续提升关键指标突破能力。';
+
+      await pool.query(
+        `INSERT INTO hr_biz.perf_reviews
+         (cycle_id, emp_no, self_summary, self_score, self_submitted_at, manager_comment, manager_rating, calibrated_rating, status)
+         VALUES ('cyc_2025_h2', $1, $2, $3, '2025-12-28T09:00:00Z', $4, $5, $5, 'published')
+         ON CONFLICT (cycle_id, emp_no) DO NOTHING`,
+        [emp.emp_no, selfText, scoreMap[rating] || 84, mgrText, rating],
+      );
+
+      const isSelfPending = emp.emp_no === 'EMP002';
+      await pool.query(
+        `INSERT INTO hr_biz.perf_reviews
+         (cycle_id, emp_no, self_summary, self_score, self_submitted_at, manager_comment, manager_rating, calibrated_rating, status)
+         VALUES ('cyc_2026_h1', $1, $2, $3, $4, $5, $6, $6, $7)
+         ON CONFLICT (cycle_id, emp_no) DO NOTHING`,
+        [
+          emp.emp_no,
+          isSelfPending ? '' : selfText,
+          isSelfPending ? null : scoreMap[rating] || 84,
+          isSelfPending ? null : '2026-06-22T09:00:00Z',
+          isSelfPending ? '' : mgrText,
+          rating,
+          isSelfPending ? 'pending_self' : 'calibrated',
+        ],
+      );
+    }
+
     console.log('[NeiGong-HR] Clean-room demo seed complete (星河数智科技 · 32 fictional employees · 4 KBs / 6 docs · 3 openings · 2 isolated MCPs).');
   } finally {
     await pool.end();

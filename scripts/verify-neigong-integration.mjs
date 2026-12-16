@@ -160,10 +160,10 @@ async function main() {
   const hrTestRes = await dshAdmin.req('POST', '/api/admin/connections/test', { slug: 'neigong-hr', spec: hrConnSpec });
   assert.equal(hrTestRes.status, 200);
   assert.equal(hrTestRes.json.ok, true, `DSH test neigong-hr failed: ${hrTestRes.text}`);
-  assert.equal(hrTestRes.json.tools.length, 17, `Expected 17 HR tools, got ${hrTestRes.json.tools.length}`);
+  assert.equal(hrTestRes.json.tools.length, 19, `Expected 19 HR tools, got ${hrTestRes.json.tools.length}`);
   const roCount = hrTestRes.json.tools.filter((t) => t.read_only === true).length;
   const rwCount = hrTestRes.json.tools.filter((t) => t.read_only === false).length;
-  assert.equal(roCount, 14, `Expected 14 read-only HR tools, got ${roCount}`);
+  assert.equal(roCount, 16, `Expected 16 read-only HR tools, got ${roCount}`);
   assert.equal(rwCount, 3, `Expected 3 write HR tools, got ${rwCount}`);
 
   const hubBefore = await dshAdmin.req('GET', '/api/hub');
@@ -178,14 +178,14 @@ async function main() {
       spec: hrConnSpec,
     });
     assert.equal(hrCreate.status, 201, `Create neigong-hr connection failed: ${hrCreate.text}`);
-    assert.equal(hrCreate.json.tools, 17);
+    assert.equal(hrCreate.json.tools, 19);
   } else {
     const hrSync = await dshAdmin.req('POST', `/api/admin/connections/${hrExisting.id}/sync`);
     assert.equal(hrSync.status, 200);
     assert.equal(hrSync.json.ok, true, `Sync neigong-hr failed: ${hrSync.text}`);
-    assert.equal(hrSync.json.tools, 17);
+    assert.equal(hrSync.json.tools, 19);
   }
-  console.log(`✔ [2/12] DSH-NeiGong IT 管理员试连并接入 NeiGong-HR 成功（系统发现回退，同步 17 工具：14 只读 / 3 写前确认）`);
+  console.log(`✔ [2/12] DSH-NeiGong IT 管理员试连并接入 NeiGong-HR 成功（系统发现回退，同步 19 工具：16 只读 / 3 写前确认）`);
 
   // 3. Register NeiGong-Data in DSH-NeiGong (ee_jwt)
   const dataConnSpec = {

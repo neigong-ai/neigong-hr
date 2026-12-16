@@ -122,6 +122,20 @@ test('@dsh-neigong/hr-app host routes & /hr slash command enforce MCP isolation 
         },
       }),
     },
+    {
+      name: 'mcp__ent__hr-emp__hr_my_payslip',
+      fn: async () => ({
+        content: [{ type: 'text', text: '2026-03 实发 ¥27787.24' }],
+        structuredContent: { emp_no: 'EMP002', items: [{ stat_month: '2026-03', net_pay: 27787.24 }] },
+      }),
+    },
+    {
+      name: 'mcp__ent__hr-emp__hr_my_performance',
+      fn: async () => ({
+        content: [{ type: 'text', text: '2025-H2 最终等级 A' }],
+        structuredContent: { emp_no: 'EMP002', items: [{ period_code: '2025-H2', calibrated_rating: 'A' }] },
+      }),
+    },
   ])
 
   const ctx = createMockCtx(empTools)
@@ -136,10 +150,22 @@ test('@dsh-neigong/hr-app host routes & /hr slash command enforce MCP isolation 
   assert.equal(kbs.status, 200)
   assert.equal(kbs.json.items.length, 2)
 
-  // Employee cannot access HR cockpit route (403 TOOL_FORBIDDEN)
+  const payslip = await callRoute(ctx.routes, '/ent-hr/my-payslip')
+  assert.equal(payslip.status, 200)
+  assert.equal(payslip.json.emp_no, 'EMP002')
+  assert.equal(payslip.json.items[0].net_pay, 27787.24)
+
+  const perf = await callRoute(ctx.routes, '/ent-hr/my-performance')
+  assert.equal(perf.status, 200)
+  assert.equal(perf.json.items[0].calibrated_rating, 'A')
+
+  // Employee cannot access HR cockpit or calibration routes (403 TOOL_FORBIDDEN)
   const forbidden = await callRoute(ctx.routes, '/ent-hr/cockpit')
   assert.equal(forbidden.status, 403)
   assert.equal(forbidden.json.code, 'TOOL_FORBIDDEN')
+  const calForbidden = await callRoute(ctx.routes, '/ent-hr/perf-calibration')
+  assert.equal(calForbidden.status, 403)
+  assert.equal(calForbidden.json.code, 'TOOL_FORBIDDEN')
 
   // /hr slash command routes onboarding questions to hr_onboarding_qa
   const cmd = ctx.getCommand()

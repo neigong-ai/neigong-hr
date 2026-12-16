@@ -43,6 +43,9 @@
           <button :class="{ active: portalTab === 'payroll' }" @click="portalTab = 'payroll'">
             我的考勤与工资条（{{ myPayslips.length }}）
           </button>
+          <button :class="{ active: portalTab === 'performance' }" @click="portalTab = 'performance'">
+            我的绩效考核（{{ myPerf.length }}）
+          </button>
         </div>
         <span style="font-size:12.5px;color:var(--hr-text-muted)">
           已开放 {{ publicKbs.length }} 个全员知识库 · HR 内部指引与花名册数据已物理隔离
@@ -273,7 +276,7 @@
       </div>
 
       <!-- TAB 3: My Attendance & Confidential Payslips (Zero-IDOR Self-Only) -->
-      <div v-else class="portal-grid">
+      <div v-else-if="portalTab === 'payroll'" class="portal-grid">
         <section class="ng-card">
           <div class="ng-card-head">
             <div>
@@ -333,6 +336,81 @@
               </div>
             </div>
             <span class="ng-chip emerald">加班 {{ a.overtime_hours }} h</span>
+          </div>
+        </section>
+      </div>
+
+      <!-- TAB 4: My Performance Reviews & Self-Evaluation (Zero-IDOR Self-Only) -->
+      <div v-else class="portal-grid">
+        <section class="ng-card">
+          <div class="ng-card-head">
+            <div>
+              <h2 class="ng-card-title">进行中的考核自评</h2>
+              <p class="ng-card-sub">提交本人周期总结与自评分；校准结果仅在 HR 正式发布后可见</p>
+            </div>
+            <button class="ng-btn sm" @click="loadMyPerformance">刷新</button>
+          </div>
+          <div v-if="!openPerfItems.length" class="ng-card-body" style="color:var(--hr-text-muted);font-size:13px">
+            当前暂无进行中的考核周期。
+          </div>
+          <div v-for="p in openPerfItems" :key="p.cycle_id" class="payslip-item">
+            <div class="payslip-head">
+              <div>
+                <strong style="font-size:15px">{{ p.cycle_title }}</strong>
+                <span class="ng-chip amber" style="margin-left:8px">{{ p.self_submitted_at ? '已提交自评 · 等待校准' : '待提交自评' }}</span>
+              </div>
+              <span style="font-size:12px;color:var(--hr-text-muted)">截止 {{ String(p.end_date || '').slice(0, 10) }}</span>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:10px">
+              <div>
+                <div style="font-size:12px;color:var(--hr-text-muted);margin-bottom:4px">自评分（0–100）</div>
+                <input
+                  v-model.number="selfEvalDrafts[p.cycle_id].self_score"
+                  type="number"
+                  min="0"
+                  max="100"
+                  style="width:120px;padding:7px 10px;border:1px solid var(--hr-border-strong);border-radius:8px;font-size:13px"
+                />
+              </div>
+              <div>
+                <div style="font-size:12px;color:var(--hr-text-muted);margin-bottom:4px">核心业绩总结与亮点</div>
+                <textarea
+                  v-model="selfEvalDrafts[p.cycle_id].self_summary"
+                  rows="3"
+                  placeholder="请简述本考核周期的关键产出、系统稳定性或跨团队协同亮点..."
+                  style="width:100%;padding:9px 11px;border:1px solid var(--hr-border-strong);border-radius:8px;font-size:13px;font-family:inherit"
+                ></textarea>
+              </div>
+              <div>
+                <button class="ng-btn emerald sm" :disabled="submittingPerfId === p.cycle_id" @click="submitSelfEval(p.cycle_id)">
+                  {{ submittingPerfId === p.cycle_id ? '提交中...' : '提交 / 更新我的自评' }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="ng-card">
+          <div class="ng-card-head">
+            <div>
+              <h2 class="ng-card-title">已发布的历史绩效结果</h2>
+              <p class="ng-card-sub">严格仅本人可见（Zero-IDOR），含最终绩效等级与主管发展评语</p>
+            </div>
+          </div>
+          <div v-if="!publishedPerfItems.length" class="ng-card-body" style="color:var(--hr-text-muted);font-size:13px">
+            暂无已正式发布的历史绩效记录。
+          </div>
+          <div v-for="p in publishedPerfItems" :key="p.cycle_id" class="payslip-item">
+            <div class="payslip-head">
+              <strong style="font-size:14.5px">{{ p.cycle_title }}</strong>
+              <span class="ng-chip emerald" style="font-size:13px;font-weight:700">最终等级：{{ p.calibrated_rating }}</span>
+            </div>
+            <div style="font-size:13px;color:var(--hr-text);line-height:1.6;margin-bottom:8px">
+              <strong>主管评语：</strong>{{ p.manager_comment || '—' }}
+            </div>
+            <div style="font-size:12.5px;color:var(--hr-text-muted);line-height:1.55">
+              <strong>本人自评：</strong>{{ p.self_summary || '—' }}
+            </div>
           </div>
         </section>
       </div>
@@ -414,6 +492,12 @@ const myRequests = ref([]);
 const myCerts = ref([]);
 const myAttendance = ref([]);
 const myPayslips = ref([]);
+const myPerf = ref([]);
+const selfEvalDrafts = ref({});
+const submittingPerfId = ref('');
+
+const openPerfItems = computed(() => myPerf.value.filter((p) => p.cycle_status !== 'published'));
+const publishedPerfItems = computed(() => myPerf.value.filter((p) => p.cycle_status === 'published'));
 
 const applyDialog = ref(false);
 const applyForm = ref({
@@ -571,6 +655,41 @@ async function loadMyAttendanceAndPayroll() {
   myPayslips.value = payRes.items || [];
 }
 
+function hydratePerfDrafts(items) {
+  const next = {};
+  for (const p of items || []) {
+    next[p.cycle_id] = {
+      self_score: p.self_score ?? 88,
+      self_summary: p.self_summary || '',
+    };
+  }
+  selfEvalDrafts.value = next;
+}
+
+async function loadMyPerformance() {
+  const res = await api.get('/api/hr/performance/my').catch(() => ({ items: [] }));
+  myPerf.value = res.items || [];
+  hydratePerfDrafts(myPerf.value);
+}
+
+async function submitSelfEval(cycleId) {
+  const draft = selfEvalDrafts.value[cycleId];
+  if (!draft?.self_summary?.trim()) return ElMessage.warning('请填写本周期业绩总结与亮点');
+  submittingPerfId.value = cycleId;
+  try {
+    await api.put(`/api/hr/performance/my/${encodeURIComponent(cycleId)}/self-eval`, {
+      self_summary: draft.self_summary.trim(),
+      self_score: draft.self_score,
+    });
+    ElMessage.success('个人绩效自评已提交');
+    await loadMyPerformance();
+  } catch (err) {
+    ElMessage.error(err.message);
+  } finally {
+    submittingPerfId.value = '';
+  }
+}
+
 async function downloadMyPayslipPdf(slip) {
   try {
     const res = await fetch(`/api/hr/payroll/${slip.id}/pdf`, {
@@ -595,13 +714,14 @@ async function downloadMyPayslipPdf(slip) {
 }
 
 async function loadPortalData() {
-  const [kbRes, obRes, reqRes, certRes, attRes, payRes] = await Promise.all([
+  const [kbRes, obRes, reqRes, certRes, attRes, payRes, perfRes] = await Promise.all([
     api.get('/api/hr/knowledge-bases'),
     api.get('/api/hr/portal/onboarding'),
     api.get('/api/hr/approvals?status=all'),
     api.get('/api/hr/certificates').catch(() => ({ items: [] })),
     api.get('/api/hr/attendance').catch(() => ({ items: [] })),
     api.get('/api/hr/payroll/my').catch(() => ({ items: [] })),
+    api.get('/api/hr/performance/my').catch(() => ({ items: [] })),
   ]);
   publicKbs.value = (kbRes.items || []).filter((k) => k.audience !== 'hr_only');
   onboardingKbId.value = obRes.onboarding_kb_id || 'kb_hr_onboarding';
@@ -612,6 +732,8 @@ async function loadPortalData() {
   myCerts.value = certRes.items || [];
   myAttendance.value = attRes.items || [];
   myPayslips.value = payRes.items || [];
+  myPerf.value = perfRes.items || [];
+  hydratePerfDrafts(myPerf.value);
 }
 
 function doLogout() {

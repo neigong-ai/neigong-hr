@@ -47,10 +47,22 @@ html, body, #app {
 }
 .el-dialog {
   background: #ffffff !important;
+  background-color: #ffffff !important;
+  --el-dialog-bg-color: #ffffff !important;
   border-radius: 14px !important;
   border: 1px solid var(--hr-border) !important;
   box-shadow: 0 24px 48px -12px rgba(15, 23, 42, 0.22) !important;
   max-width: calc(100vw - 32px) !important;
+}
+.el-dialog__header,
+.el-dialog__body,
+.el-dialog__footer {
+  background-color: #ffffff !important;
+}
+.dialog-fade-enter-active,
+.dialog-fade-leave-active {
+  animation-duration: 0.08s !important;
+  transition-duration: 0.08s !important;
 }
 .el-drawer {
   background: #ffffff !important;

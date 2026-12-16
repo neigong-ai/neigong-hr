@@ -308,8 +308,10 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
     assert.ok(adminTools.includes('hr_list_my_certificates'));
     assert.ok(adminTools.includes('hr_my_attendance'));
     assert.ok(adminTools.includes('hr_my_payslip'));
+    assert.ok(adminTools.includes('hr_my_performance'));
+    assert.ok(adminTools.includes('hr_perf_calibration_summary'));
     assert.ok(adminTools.includes('hr_review_approval'));
-    assert.equal(adminTools.length, 17, 'HR Admin MCP must expose all 17 HR tools');
+    assert.equal(adminTools.length, 19, 'HR Admin MCP must expose all 19 HR tools');
 
     const mcpAdminKbs = await apiJson(baseUrl, '/api/hr/mcp/v1', {
       method: 'POST',
@@ -351,6 +353,7 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
       'hr_list_my_requests',
       'hr_my_attendance',
       'hr_my_payslip',
+      'hr_my_performance',
       'hr_onboarding_checklist',
       'hr_onboarding_qa',
       'hr_propose_change',
@@ -500,7 +503,7 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
         body: { jsonrpc: '2.0', id: 91, method: 'tools/list', params: {} },
       });
       assert.equal(sysList.status, 200);
-      assert.equal(sysList.json.result.tools.length, 17);
+      assert.equal(sysList.json.result.tools.length, 19);
 
       const sysCallBlocked = await apiJson(baseUrl, '/api/hr/mcp/v1', {
         method: 'POST',
@@ -547,7 +550,7 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
         body: { jsonrpc: '2.0', id: 96, method: 'tools/list', params: {} },
       });
       assert.equal(empJwtList.status, 200);
-      assert.equal(empJwtList.json.result.tools.length, 10);
+      assert.equal(empJwtList.json.result.tools.length, 11);
 
       const empJwtKbs = await apiJson(baseUrl, '/api/hr/mcp/v1', {
         method: 'POST',
@@ -603,7 +606,7 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
         token: hrDirToken,
         body: { jsonrpc: '2.0', id: 100, method: 'tools/list', params: {} },
       });
-      assert.equal(hrDirList.json.result.tools.length, 17);
+      assert.equal(hrDirList.json.result.tools.length, 19);
 
       const hrDirReview = await apiJson(baseUrl, '/api/hr/mcp/v1', {
         method: 'POST',
@@ -879,6 +882,83 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
       assert.equal(mcpPay.json.result.structuredContent.items.length, 1);
       assert.ok(Number(mcpPay.json.result.structuredContent.items[0].net_pay) > 0);
 
+      // 13. Performance Review Cycle, Zero-Leakage Calibration & Atomic Publish Sync
+      const newCyc = await apiJson(baseUrl, '/api/hr/performance/cycles', {
+        method: 'POST',
+        token: adminToken,
+        body: { title: '2026-Q4 专项考核测试', period_code: '2026-Q4-TEST' },
+      });
+      assert.equal(newCyc.status, 201);
+      const testCycleId = newCyc.json.data.id;
+
+      // Employee submits self-evaluation
+      const selfEvalRes = await apiJson(baseUrl, `/api/hr/performance/my/${testCycleId}/self-eval`, {
+        method: 'PUT',
+        token: empToken,
+        body: { self_summary: '完成核心平台架构升级与高可用改造', self_score: 92 },
+      });
+      assert.equal(selfEvalRes.status, 200);
+
+      // HR calibrates EMP002 to 'S' with manager comment BEFORE publish
+      const cycRevs = await apiJson(baseUrl, `/api/hr/performance/cycles/${testCycleId}/reviews`, { token: adminToken });
+      const emp002Rev = cycRevs.json.data.items.find((r) => r.emp_no === 'EMP002');
+      assert.ok(emp002Rev);
+      const calRes = await apiJson(baseUrl, `/api/hr/performance/reviews/${emp002Rev.id}`, {
+        method: 'PUT',
+        token: adminToken,
+        body: { calibrated_rating: 'S', manager_comment: '核心突破表现卓越' },
+      });
+      assert.equal(calRes.status, 200);
+
+      // Zero-leakage check: BEFORE cycle publish, employee MUST NOT see calibrated_rating or manager_comment!
+      const myPerfBeforePub = await apiJson(baseUrl, '/api/hr/performance/my', { token: empToken });
+      const emp002Before = myPerfBeforePub.json.data.items.find((r) => r.cycle_id === testCycleId);
+      assert.equal(emp002Before.calibrated_rating, '');
+      assert.equal(emp002Before.manager_comment, '');
+
+      // HRBP cannot publish cycle (403); HR Admin publishes and atomically syncs roster perf_rating
+      const hrbpPubDenied = await apiJson(baseUrl, `/api/hr/performance/cycles/${testCycleId}/publish`, {
+        method: 'POST',
+        token: hrbpToken,
+        body: {},
+      });
+      assert.equal(hrbpPubDenied.status, 403);
+
+      const prevEmp002Rating = (await pool.query(`SELECT perf_rating FROM hr_biz.employees WHERE emp_no='EMP002'`)).rows[0]?.perf_rating;
+      const pubCyc = await apiJson(baseUrl, `/api/hr/performance/cycles/${testCycleId}/publish`, {
+        method: 'POST',
+        token: adminToken,
+        body: {},
+      });
+      assert.equal(pubCyc.status, 200);
+      assert.ok(pubCyc.json.data.synced_employees >= 20);
+
+      // After publish: employee sees rating 'S' & manager_comment, AND MCP hr_my_performance & hr_perf_calibration_summary work
+      const myPerfAfterPub = await apiJson(baseUrl, '/api/hr/performance/my', { token: empToken });
+      const emp002After = myPerfAfterPub.json.data.items.find((r) => r.cycle_id === testCycleId);
+      assert.equal(emp002After.calibrated_rating, 'S');
+      assert.equal(emp002After.manager_comment, '核心突破表现卓越');
+
+      const mcpMyPerf = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+        method: 'POST',
+        token: activeEmpToken,
+        body: { jsonrpc: '2.0', id: 122, method: 'tools/call', params: { name: 'hr_my_performance', arguments: { period_code: '2026-Q4-TEST' } } },
+      });
+      assert.equal(mcpMyPerf.json.result.structuredContent.items[0].calibrated_rating, 'S');
+
+      const mcpCalSum = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+        method: 'POST',
+        token: hrDirToken,
+        body: { jsonrpc: '2.0', id: 123, method: 'tools/call', params: { name: 'hr_perf_calibration_summary', arguments: { cycle_id: testCycleId } } },
+      });
+      assert.equal(mcpCalSum.json.result.structuredContent.distribution.buckets.length, 5);
+
+      // Restore EMP002 perf_rating & cleanup test cycle
+      if (prevEmp002Rating) {
+        await pool.query(`UPDATE hr_biz.employees SET perf_rating=$1 WHERE emp_no='EMP002'`, [prevEmp002Rating]);
+      }
+      await pool.query(`DELETE FROM hr_biz.perf_cycles WHERE period_code='2026-Q4-TEST'`);
+
       // Cleanup temporary certificate, candidate, auto-hired test employee, and 2026-04 attendance/payroll
       await pool.query(`DELETE FROM public.hr_certificates WHERE cert_no=$1`, [issuedCertNo]);
       await pool.query(`DELETE FROM hr_biz.candidates WHERE id=$1`, [candId]);
@@ -897,6 +977,7 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
     await pool.query(`DELETE FROM hr_biz.payroll_slips WHERE stat_month = '2026-04'`);
     await pool.query(`DELETE FROM hr_biz.attendance_monthly WHERE stat_month = '2026-04'`);
     await pool.query(`DELETE FROM public.hr_attendance_sync_logs WHERE stat_month = '2026-04'`);
+    await pool.query(`DELETE FROM hr_biz.perf_cycles WHERE period_code = '2026-Q4-TEST'`);
     if (createdReqIds.length) {
       await pool.query(`DELETE FROM public.hr_change_requests WHERE id = ANY($1::text[])`, [createdReqIds]);
     }

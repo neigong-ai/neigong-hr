@@ -2530,6 +2530,341 @@ export function createHrDomainPlugin({ pool }) {
         res.end(pdfBuffer);
       });
 
+      // ==================== 6.9 Performance Review Cycles & Forced-Distribution Calibration ====================
+      const VALID_PERF_RATINGS = new Set(['S', 'A', 'B+', 'B', 'C']);
+
+      function computePerfDistribution(reviews, targetDist = { S: 10, A: 25, 'B+': 45, B: 15, C: 5 }) {
+        const ratings = ['S', 'A', 'B+', 'B', 'C'];
+        const counts = { S: 0, A: 0, 'B+': 0, B: 0, C: 0 };
+        let ratedCount = 0;
+        let selfSubmittedCount = 0;
+        let calibratedCount = 0;
+        const byDeptMap = new Map();
+
+        for (const r of reviews) {
+          if (r.self_submitted_at || String(r.self_summary || '').trim()) selfSubmittedCount += 1;
+          if (r.status === 'calibrated' || r.status === 'published') calibratedCount += 1;
+          const eff = r.calibrated_rating || r.manager_rating || '';
+          if (VALID_PERF_RATINGS.has(eff)) {
+            counts[eff] += 1;
+            ratedCount += 1;
+          }
+          const dk = r.dept_code || 'OTHER';
+          if (!byDeptMap.has(dk)) {
+            byDeptMap.set(dk, { dept_code: dk, dept_name: r.dept_name || dk, total: 0, S: 0, A: 0, 'B+': 0, B: 0, C: 0 });
+          }
+          const dEntry = byDeptMap.get(dk);
+          dEntry.total += 1;
+          if (VALID_PERF_RATINGS.has(eff)) dEntry[eff] += 1;
+        }
+
+        const denom = ratedCount || reviews.length || 1;
+        const buckets = ratings.map((grade) => {
+          const count = counts[grade];
+          const actualPct = Math.round((count / denom) * 1000) / 10;
+          const targetPct = Number(targetDist?.[grade] ?? 0);
+          const overQuota = (grade === 'S' || grade === 'A') && actualPct > targetPct + 2;
+          return { grade, count, actual_pct: actualPct, target_pct: targetPct, over_quota: overQuota };
+        });
+
+        const warnings = [];
+        for (const b of buckets) {
+          if (b.over_quota) {
+            warnings.push(`${b.grade} 档实际占比 ${b.actual_pct}% 超出建议上限 ${b.target_pct}%，请校准部门配额`);
+          }
+        }
+        const saActual = Math.round(((counts.S + counts.A) / denom) * 1000) / 10;
+        const saTarget = Number(targetDist?.S ?? 10) + Number(targetDist?.A ?? 25);
+        if (saActual > saTarget + 3) {
+          warnings.push(`高绩效（S+A）合计占比 ${saActual}% 超出基准 ${saTarget}%`);
+        }
+
+        return {
+          total: reviews.length,
+          rated_count: ratedCount,
+          self_submitted_count: selfSubmittedCount,
+          calibrated_count: calibratedCount,
+          buckets,
+          warnings,
+          by_department: [...byDeptMap.values()],
+        };
+      }
+
+      reg('GET', '/api/hr/performance/cycles', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        const { rows } = await pool.query(
+          `SELECT c.*,
+             (SELECT count(*)::int FROM hr_biz.perf_reviews r WHERE r.cycle_id = c.id) AS total_reviews,
+             (SELECT count(*)::int FROM hr_biz.perf_reviews r WHERE r.cycle_id = c.id AND r.self_submitted_at IS NOT NULL) AS self_submitted_count,
+             (SELECT count(*)::int FROM hr_biz.perf_reviews r WHERE r.cycle_id = c.id AND r.status IN ('calibrated', 'published')) AS calibrated_count
+           FROM hr_biz.perf_cycles c
+           ORDER BY c.period_code DESC, c.created_at DESC`,
+        );
+        const items = hrCtx.isHrManager ? rows : rows.filter((c) => c.status === 'open' || c.status === 'calibrating' || c.status === 'published');
+        return ok(res, { items });
+      });
+
+      reg('POST', '/api/hr/performance/cycles', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const body = await readJsonBody(req);
+        const title = String(body.title || '').trim();
+        const periodCode = String(body.period_code || '').trim();
+        if (!title || !periodCode) return fail(res, 422, '考核周期名称（title）与周期编码（period_code）必填');
+
+        const cycleId = `cyc_${periodCode.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${randomUUID().slice(0, 6)}`;
+        const targetDist = body.target_dist && typeof body.target_dist === 'object'
+          ? body.target_dist
+          : { S: 10, A: 25, 'B+': 45, B: 15, C: 5 };
+
+        const { rows: cycRows } = await pool.query(
+          `INSERT INTO hr_biz.perf_cycles (id, title, period_code, status, start_date, end_date, target_dist_json)
+           VALUES ($1,$2,$3,'open',$4,$5,$6::jsonb) RETURNING *`,
+          [
+            cycleId,
+            title,
+            periodCode,
+            String(body.start_date || new Date().toISOString().slice(0, 10)).slice(0, 10),
+            String(body.end_date || new Date(Date.now() + 30 * 86400 * 1000).toISOString().slice(0, 10)).slice(0, 10),
+            JSON.stringify(targetDist),
+          ],
+        );
+
+        const { rows: emps } = await pool.query(`SELECT emp_no, perf_rating FROM hr_biz.employees WHERE status <> '离职'`);
+        for (const emp of emps) {
+          await pool.query(
+            `INSERT INTO hr_biz.perf_reviews (cycle_id, emp_no, status) VALUES ($1,$2,'pending_self') ON CONFLICT DO NOTHING`,
+            [cycleId, emp.emp_no],
+          );
+        }
+
+        await writeAuditLog(pool, {
+          projectId: hrCtx.projectId,
+          actorId: hrCtx.userId,
+          actorName: hrCtx.user.full_name || hrCtx.username,
+          actorRole: hrCtx.hrRole,
+          action: 'performance.cycle.create',
+          targetType: 'perf_cycle',
+          targetId: cycleId,
+          summary: `开启绩效考核周期「${title}」（覆盖 ${emps.length} 名在职员工）`,
+        });
+
+        return ok(res, { ...cycRows[0], total_reviews: emps.length }, '绩效考核周期已创建', 201);
+      });
+
+      reg('GET', '/api/hr/performance/cycles/:cycleId/reviews', async (req, res, params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const { rows: cRows } = await pool.query(`SELECT * FROM hr_biz.perf_cycles WHERE id=$1 LIMIT 1`, [params.cycleId]);
+        if (!cRows.length) return fail(res, 404, '绩效考核周期不存在');
+        const cycle = cRows[0];
+
+        const deptCode = String(url.searchParams.get('dept_code') || '').trim();
+        const q = String(url.searchParams.get('q') || '').trim();
+        const conds = ['r.cycle_id = $1'];
+        const vals = [params.cycleId];
+        if (deptCode) {
+          vals.push(deptCode);
+          conds.push(`e.dept_code = $${vals.length}`);
+        }
+        if (q) {
+          vals.push(`%${q}%`);
+          const p = `$${vals.length}`;
+          conds.push(`(e.emp_no ILIKE ${p} OR e.full_name ILIKE ${p} OR d.dept_name ILIKE ${p})`);
+        }
+
+        const { rows } = await pool.query(
+          `SELECT r.*, e.full_name, e.dept_code, e.job_title, e.job_level, e.perf_rating AS current_roster_rating, d.dept_name
+           FROM hr_biz.perf_reviews r
+           JOIN hr_biz.employees e ON e.emp_no = r.emp_no
+           LEFT JOIN hr_biz.departments d ON d.dept_code = e.dept_code
+           WHERE ${conds.join(' AND ')}
+           ORDER BY d.dept_code, r.emp_no`,
+          vals,
+        );
+        const distribution = computePerfDistribution(rows, cycle.target_dist_json);
+        return ok(res, { cycle, distribution, items: rows });
+      });
+
+      reg('PUT', '/api/hr/performance/reviews/:reviewId', async (req, res, params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const reviewId = Number(params.reviewId);
+        if (!Number.isInteger(reviewId) || reviewId <= 0) return fail(res, 400, '无效的绩效评估编号');
+        const body = await readJsonBody(req);
+        const rating = String(body.calibrated_rating ?? body.manager_rating ?? '').trim();
+        if (rating && !VALID_PERF_RATINGS.has(rating)) {
+          return fail(res, 422, '绩效等级仅允许 S / A / B+ / B / C');
+        }
+
+        const { rows: curRows } = await pool.query(
+          `SELECT r.*, c.status AS cycle_status FROM hr_biz.perf_reviews r JOIN hr_biz.perf_cycles c ON c.id=r.cycle_id WHERE r.id=$1 LIMIT 1`,
+          [reviewId],
+        );
+        if (!curRows.length) return fail(res, 404, '绩效记录不存在');
+        if (curRows[0].cycle_status === 'published') return fail(res, 409, '该考核周期已正式发布锁定，不可修改');
+
+        const { rows } = await pool.query(
+          `UPDATE hr_biz.perf_reviews
+           SET manager_comment = COALESCE($2, manager_comment),
+               manager_rating = COALESCE($3, manager_rating),
+               calibrated_rating = COALESCE($4, calibrated_rating),
+               status = CASE WHEN COALESCE($4, calibrated_rating) <> '' THEN 'calibrated' ELSE status END,
+               updated_at = now()
+           WHERE id = $1 RETURNING *`,
+          [
+            reviewId,
+            body.manager_comment !== undefined ? String(body.manager_comment).trim() : null,
+            body.manager_rating !== undefined ? String(body.manager_rating).trim() : rating || null,
+            rating || null,
+          ],
+        );
+
+        await writeAuditLog(pool, {
+          projectId: hrCtx.projectId,
+          actorId: hrCtx.userId,
+          actorName: hrCtx.user.full_name || hrCtx.username,
+          actorRole: hrCtx.hrRole,
+          action: 'performance.review.calibrate',
+          targetType: 'perf_review',
+          targetId: String(reviewId),
+          summary: `校准员工 ${rows[0].emp_no} 绩效等级为 ${rows[0].calibrated_rating || '未评级'}`,
+        });
+
+        return ok(res, rows[0], '绩效校准结果已保存');
+      });
+
+      reg('POST', '/api/hr/performance/cycles/:cycleId/publish', async (req, res, params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        if (hrCtx.hrRole !== 'hr_admin') return fail(res, 403, '权限不足：仅 HR 系统管理员可发布绩效结果并同步花名册');
+
+        const client = await pool.connect();
+        try {
+          await client.query('BEGIN');
+          const { rows: cRows } = await client.query(`SELECT * FROM hr_biz.perf_cycles WHERE id=$1 FOR UPDATE`, [params.cycleId]);
+          if (!cRows.length) {
+            await client.query('ROLLBACK');
+            return fail(res, 404, '绩效考核周期不存在');
+          }
+          if (cRows[0].status === 'published') {
+            await client.query('ROLLBACK');
+            return fail(res, 409, '该考核周期已发布');
+          }
+          const { rows: revs } = await client.query(`SELECT * FROM hr_biz.perf_reviews WHERE cycle_id=$1`, [params.cycleId]);
+          let synced = 0;
+          for (const r of revs) {
+            const finalGrade = VALID_PERF_RATINGS.has(r.calibrated_rating)
+              ? r.calibrated_rating
+              : VALID_PERF_RATINGS.has(r.manager_rating)
+                ? r.manager_rating
+                : 'B+';
+            await client.query(
+              `UPDATE hr_biz.perf_reviews SET calibrated_rating=$2, status='published', updated_at=now() WHERE id=$1`,
+              [r.id, finalGrade],
+            );
+            await client.query(
+              `UPDATE hr_biz.employees SET perf_rating=$2, updated_at=now() WHERE emp_no=$1`,
+              [r.emp_no, finalGrade],
+            );
+            synced += 1;
+          }
+          await client.query(
+            `UPDATE hr_biz.perf_cycles SET status='published', published_at=now(), published_by=$2 WHERE id=$1`,
+            [params.cycleId, hrCtx.user.full_name || hrCtx.username],
+          );
+          await client.query('COMMIT');
+
+          await writeAuditLog(pool, {
+            projectId: hrCtx.projectId,
+            actorId: hrCtx.userId,
+            actorName: hrCtx.user.full_name || hrCtx.username,
+            actorRole: hrCtx.hrRole,
+            action: 'performance.cycle.publish',
+            targetType: 'perf_cycle',
+            targetId: params.cycleId,
+            summary: `正式发布绩效周期「${cRows[0].title}」并将 ${synced} 名员工绩效等级同步至花名册`,
+          });
+
+          return ok(res, { cycle_id: params.cycleId, synced_employees: synced, status: 'published' }, `已发布绩效周期并同步 ${synced} 人花名册评级`);
+        } catch (err) {
+          await client.query('ROLLBACK');
+          throw err;
+        } finally {
+          client.release();
+        }
+      });
+
+      reg('GET', '/api/hr/performance/my', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        const myEmpNo = await resolveOwnEmpNo(hrCtx);
+        if (!myEmpNo) return ok(res, { emp_no: '', items: [] });
+
+        const { rows } = await pool.query(
+          `SELECT r.id, r.cycle_id, r.emp_no, r.self_summary, r.self_score, r.self_submitted_at,
+                  r.manager_comment, r.calibrated_rating, r.status, r.updated_at,
+                  c.title AS cycle_title, c.period_code, c.status AS cycle_status, c.start_date, c.end_date, c.published_at
+           FROM hr_biz.perf_reviews r
+           JOIN hr_biz.perf_cycles c ON c.id = r.cycle_id
+           WHERE r.emp_no = $1
+           ORDER BY c.period_code DESC`,
+          [myEmpNo],
+        );
+        // Zero-leakage guard: hide unfinalized manager comments & calibrated ratings until cycle is published!
+        const items = rows.map((r) => {
+          const isPublished = r.cycle_status === 'published';
+          return {
+            ...r,
+            manager_comment: isPublished ? r.manager_comment : '',
+            calibrated_rating: isPublished ? r.calibrated_rating : '',
+          };
+        });
+        return ok(res, { emp_no: myEmpNo, items });
+      });
+
+      reg('PUT', '/api/hr/performance/my/:cycleId/self-eval', async (req, res, params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        const myEmpNo = await resolveOwnEmpNo(hrCtx);
+        if (!myEmpNo) return fail(res, 403, '未匹配到本人花名册工号，无法提交自评');
+
+        const body = await readJsonBody(req);
+        const selfSummary = String(body.self_summary || '').trim();
+        const selfScore = body.self_score !== undefined && body.self_score !== '' ? Number(body.self_score) : null;
+        if (!selfSummary) return fail(res, 422, '请填写个人工作总结与业绩亮点');
+        if (selfScore !== null && (Number.isNaN(selfScore) || selfScore < 0 || selfScore > 100)) {
+          return fail(res, 422, '自评分须在 0–100 之间');
+        }
+
+        const { rows: cRows } = await pool.query(`SELECT * FROM hr_biz.perf_cycles WHERE id=$1 LIMIT 1`, [params.cycleId]);
+        if (!cRows.length) return fail(res, 404, '考核周期不存在');
+        if (cRows[0].status === 'published') return fail(res, 409, '该考核周期已发布结束，不可修改自评');
+
+        const { rows } = await pool.query(
+          `INSERT INTO hr_biz.perf_reviews (cycle_id, emp_no, self_summary, self_score, self_submitted_at, status, updated_at)
+           VALUES ($1,$2,$3,$4,now(),'pending_manager',now())
+           ON CONFLICT (cycle_id, emp_no) DO UPDATE SET
+             self_summary=EXCLUDED.self_summary,
+             self_score=EXCLUDED.self_score,
+             self_submitted_at=now(),
+             status=CASE WHEN hr_biz.perf_reviews.status='pending_self' THEN 'pending_manager' ELSE hr_biz.perf_reviews.status END,
+             updated_at=now()
+           RETURNING id, cycle_id, emp_no, self_summary, self_score, self_submitted_at, status`,
+          [params.cycleId, myEmpNo, selfSummary, selfScore],
+        );
+
+        await writeAuditLog(pool, {
+          projectId: hrCtx.projectId,
+          actorId: hrCtx.userId,
+          actorName: hrCtx.user.full_name || hrCtx.username,
+          actorRole: hrCtx.hrRole,
+          action: 'performance.self_eval.submit',
+          targetType: 'perf_review',
+          targetId: String(rows[0].id),
+          summary: `员工 ${myEmpNo} 提交考核周期「${cRows[0].title}」自评`,
+        });
+
+        return ok(res, rows[0], '个人绩效自评已提交');
+      });
+
       // ==================== 7. HR-Native Streamable HTTP MCP Server ====================
       const HR_MCP_INSTRUCTIONS =
         'NeiGong-HR 企业人力资源智能服务：支持通过静态分级令牌或内功台 ee_jwt 真实员工令牌调用。查询类工具均为只读且已自动脱敏；任何涉及人事写库或审批的变更必须通过 hr_propose_change（写入 pending 队列）与 hr_review_approval（人工复核后事务落库）完成。';
@@ -2729,6 +3064,30 @@ export function createHrDomainPlugin({ pool }) {
             type: 'object',
             properties: {
               stat_month: { type: 'string', description: '可选：指定发薪月份（如 2026-03），不填返回最近 3 个月已发工资条' },
+            },
+          },
+        },
+        {
+          name: 'hr_my_performance',
+          requiredScope: 'ask_doc',
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+          description: '查询员工本人的绩效考核周期、自评提交状态及已正式发布的绩效等级与主管评语（未发布周期自动屏蔽校准等级；强制 Zero-IDOR 本人隔离）。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              period_code: { type: 'string', description: '可选：指定考核周期编码（如 2025-H2 / 2026-H1）' },
+            },
+          },
+        },
+        {
+          name: 'hr_perf_calibration_summary',
+          requiredScope: 'ask_data',
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+          description: 'HR 专属：查询指定或最新绩效考核周期的强制分布校准进度（S/A/B+/B/C 实际占比 vs 目标配额、超额预警及各部门分布明细）。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              cycle_id: { type: 'string', description: '可选：考核周期 ID（默认取最新考核周期）' },
             },
           },
         },
@@ -3345,6 +3704,69 @@ export function createHrDomainPlugin({ pool }) {
             textSummary = items.length
               ? items.map((s) => `${s.stat_month} 工资条（已发放）：应发 ¥${s.gross_pay}（含基本工资 ¥${s.base_salary}、加班费 ¥${s.overtime_pay}、补贴 ¥${s.allowance}），代扣社保 ¥${s.social_security} + 公积金 ¥${s.housing_fund} + 个税 ¥${s.income_tax}，税后实发 ¥${s.net_pay}`).join('\n')
               : '暂无已正式发放的个人工资条。';
+          } else if (toolName === 'hr_my_performance') {
+            const targetEmpNo = caller.boundEmpNo || '';
+            if (!targetEmpNo) {
+              return rpcErr(id, -32003, '隐私保护拦截（Zero-IDOR）：查询个人绩效记录必须使用内功台 ee_jwt 实名绑定本人身份');
+            }
+            const periodCode = String(args.period_code || '').trim();
+            const { rows } = periodCode
+              ? await pool.query(
+                  `SELECT r.*, c.title AS cycle_title, c.period_code, c.status AS cycle_status, c.published_at
+                   FROM hr_biz.perf_reviews r
+                   JOIN hr_biz.perf_cycles c ON c.id = r.cycle_id
+                   WHERE r.emp_no = $1 AND c.period_code = $2`,
+                  [targetEmpNo, periodCode],
+                )
+              : await pool.query(
+                  `SELECT r.*, c.title AS cycle_title, c.period_code, c.status AS cycle_status, c.published_at
+                   FROM hr_biz.perf_reviews r
+                   JOIN hr_biz.perf_cycles c ON c.id = r.cycle_id
+                   WHERE r.emp_no = $1 ORDER BY c.period_code DESC LIMIT 6`,
+                  [targetEmpNo],
+                );
+            const items = rows.map((r) => {
+              const pub = r.cycle_status === 'published';
+              return {
+                cycle_id: r.cycle_id,
+                cycle_title: r.cycle_title,
+                period_code: r.period_code,
+                cycle_status: r.cycle_status,
+                self_submitted: Boolean(r.self_submitted_at || r.self_summary),
+                self_score: r.self_score,
+                calibrated_rating: pub ? r.calibrated_rating : '',
+                manager_comment: pub ? r.manager_comment : '',
+              };
+            });
+            structured = { emp_no: targetEmpNo, count: items.length, caller: callerSummary, items };
+            textSummary = items.length
+              ? items.map((p) => p.cycle_status === 'published'
+                  ? `${p.cycle_title}（已发布）：最终等级 ${p.calibrated_rating}；主管评语：${p.manager_comment}`
+                  : `${p.cycle_title}（进行中）：${p.self_submitted ? '已提交自评，等待校准发布' : '待提交个人自评'}`).join('\n')
+              : '暂无个人绩效考核记录。';
+          } else if (toolName === 'hr_perf_calibration_summary') {
+            const reqCycleId = String(args.cycle_id || '').trim();
+            const { rows: cRows } = reqCycleId
+              ? await pool.query(`SELECT * FROM hr_biz.perf_cycles WHERE id=$1 LIMIT 1`, [reqCycleId])
+              : await pool.query(`SELECT * FROM hr_biz.perf_cycles ORDER BY period_code DESC LIMIT 1`);
+            const cycle = cRows[0];
+            if (!cycle) {
+              structured = { cycle: null, distribution: null, caller: callerSummary };
+              textSummary = '暂无绩效考核周期。';
+            } else {
+              const { rows: revRows } = await pool.query(
+                `SELECT r.*, e.dept_code, d.dept_name
+                 FROM hr_biz.perf_reviews r
+                 JOIN hr_biz.employees e ON e.emp_no = r.emp_no
+                 LEFT JOIN hr_biz.departments d ON d.dept_code = e.dept_code
+                 WHERE r.cycle_id = $1`,
+                [cycle.id],
+              );
+              const dist = computePerfDistribution(revRows, cycle.target_dist_json);
+              structured = { cycle, distribution: dist, caller: callerSummary };
+              const bStr = dist.buckets.map((b) => `${b.grade}: ${b.count}人(${b.actual_pct}%/目标${b.target_pct}%)`).join('，');
+              textSummary = `考核周期「${cycle.title}」（${cycle.status}）：共 ${dist.total} 人，已自评 ${dist.self_submitted_count} 人，已校准 ${dist.calibrated_count} 人。分布：${bStr}。${dist.warnings.length ? `预警：${dist.warnings.join('；')}` : '各档位分布符合目标配额。'}`;
+            }
           } else if (toolName === 'hr_propose_change') {
             const reqType = String(args.request_type || '').trim();
             const meta = REQUEST_TYPE_META[reqType];

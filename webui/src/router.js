@@ -8,6 +8,7 @@ import AssistantView from './views/AssistantView.vue';
 import RosterView from './views/RosterView.vue';
 import RecruitingView from './views/RecruitingView.vue';
 import AttendancePayrollView from './views/AttendancePayrollView.vue';
+import PerformanceView from './views/PerformanceView.vue';
 import PoliciesView from './views/PoliciesView.vue';
 import ApprovalsView from './views/ApprovalsView.vue';
 import McpStudioView from './views/McpStudioView.vue';
@@ -21,6 +22,7 @@ const routes = [
   { path: '/roster', name: 'roster', component: RosterView, meta: { hrOnly: true, title: '组织与花名册' } },
   { path: '/recruiting', name: 'recruiting', component: RecruitingView, meta: { hrOnly: true, title: '招聘与录用' } },
   { path: '/attendance', name: 'attendance', component: AttendancePayrollView, meta: { hrOnly: true, title: '考勤与薪酬' } },
+  { path: '/performance', name: 'performance', component: PerformanceView, meta: { hrOnly: true, title: '绩效考核与校准' } },
   { path: '/policies', name: 'policies', component: PoliciesView, meta: { hrOnly: true, title: '人事制度库' } },
   { path: '/approvals', name: 'approvals', component: ApprovalsView, meta: { hrOnly: true, title: '变更审批台' } },
   { path: '/mcp', name: 'mcp', component: McpStudioView, meta: { hrOnly: true, title: 'MCP 与集成' } },

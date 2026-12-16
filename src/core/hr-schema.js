@@ -96,6 +96,34 @@ CREATE TABLE IF NOT EXISTS hr_biz.payroll_slips (
   UNIQUE(emp_no, stat_month)
 );
 
+CREATE TABLE IF NOT EXISTS hr_biz.perf_cycles (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  period_code TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'open',
+  start_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  end_date DATE NOT NULL DEFAULT (CURRENT_DATE + interval '30 days')::date,
+  target_dist_json JSONB NOT NULL DEFAULT '{"S":10,"A":25,"B+":45,"B":15,"C":5}'::jsonb,
+  published_at TIMESTAMPTZ,
+  published_by TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS hr_biz.perf_reviews (
+  id SERIAL PRIMARY KEY,
+  cycle_id TEXT NOT NULL REFERENCES hr_biz.perf_cycles(id) ON DELETE CASCADE,
+  emp_no TEXT NOT NULL REFERENCES hr_biz.employees(emp_no) ON DELETE CASCADE,
+  self_summary TEXT NOT NULL DEFAULT '',
+  self_score NUMERIC(4,1),
+  self_submitted_at TIMESTAMPTZ,
+  manager_comment TEXT NOT NULL DEFAULT '',
+  manager_rating TEXT NOT NULL DEFAULT '',
+  calibrated_rating TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending_self',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(cycle_id, emp_no)
+);
+
 CREATE TABLE IF NOT EXISTS public.hr_change_requests (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL,
@@ -227,6 +255,8 @@ CREATE INDEX IF NOT EXISTS idx_hr_cand_opening_stage ON hr_biz.candidates(openin
 CREATE INDEX IF NOT EXISTS idx_hr_att_sync_proj ON public.hr_attendance_sync_logs(project_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_hr_payroll_month ON hr_biz.payroll_slips(stat_month, status);
 CREATE INDEX IF NOT EXISTS idx_hr_payroll_emp ON hr_biz.payroll_slips(emp_no, stat_month DESC);
+CREATE INDEX IF NOT EXISTS idx_hr_perf_reviews_cycle ON hr_biz.perf_reviews(cycle_id, status);
+CREATE INDEX IF NOT EXISTS idx_hr_perf_reviews_emp ON hr_biz.perf_reviews(emp_no, cycle_id);
 `;
 
 export async function ensureHrSchema(pool) {

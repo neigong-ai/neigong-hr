@@ -503,6 +503,58 @@ export function apply(ctx, config = {}) {
       return sendJson(res, 200, { ok: true, item: saved, items: pinnedCards })
     }
 
+    const handleMyAttendance = async (req, res) => {
+      const q = parseQuery(req.url)
+      try {
+        const args = {}
+        if (q.get('month')) args.stat_month = q.get('month')
+        const out = await invokeHrTool(toolsService, q.get('connectionId') || '', 'hr_my_attendance', args)
+        return sendJson(res, 200, { ok: true, summary: out.text, ...(out.structured || { items: [] }) })
+      } catch (err) {
+        const { status, payload } = formatError(err)
+        return sendJson(res, status, payload)
+      }
+    }
+
+    const handleMyPayslip = async (req, res) => {
+      const q = parseQuery(req.url)
+      try {
+        const args = {}
+        if (q.get('month')) args.stat_month = q.get('month')
+        const out = await invokeHrTool(toolsService, q.get('connectionId') || '', 'hr_my_payslip', args)
+        return sendJson(res, 200, { ok: true, summary: out.text, ...(out.structured || { items: [] }) })
+      } catch (err) {
+        const { status, payload } = formatError(err)
+        return sendJson(res, status, payload)
+      }
+    }
+
+    const handleMyPerformance = async (req, res) => {
+      const q = parseQuery(req.url)
+      try {
+        const args = {}
+        if (q.get('period')) args.period_code = q.get('period')
+        const out = await invokeHrTool(toolsService, q.get('connectionId') || '', 'hr_my_performance', args)
+        return sendJson(res, 200, { ok: true, summary: out.text, ...(out.structured || { items: [] }) })
+      } catch (err) {
+        const { status, payload } = formatError(err)
+        return sendJson(res, status, payload)
+      }
+    }
+
+    const handlePerfCalibration = async (req, res) => {
+      const q = parseQuery(req.url)
+      try {
+        const args = {}
+        if (q.get('cycleId')) args.cycle_id = q.get('cycleId')
+        const out = await invokeHrTool(toolsService, q.get('connectionId') || '', 'hr_perf_calibration_summary', args)
+        return sendJson(res, 200, { ok: true, summary: out.text, ...(out.structured || {}) })
+      } catch (err) {
+        const { status, payload } = formatError(err)
+        return sendJson(res, status, payload)
+      }
+    }
+
     const disposers = [
       scope.webServer.register({ kind: 'exact', path: '/ent-hr/status', auth: 'required', handler: handleStatus }),
       scope.webServer.register({ kind: 'exact', path: '/ent-hr/artifact', auth: 'required', handler: handleArtifact }),
@@ -517,6 +569,10 @@ export function apply(ctx, config = {}) {
       scope.webServer.register({ kind: 'exact', path: '/ent-hr/roster', auth: 'required', handler: handleRoster }),
       scope.webServer.register({ kind: 'exact', path: '/ent-hr/approvals', auth: 'required', handler: handleApprovals }),
       scope.webServer.register({ kind: 'exact', path: '/ent-hr/approvals/review', auth: 'required', handler: handleReviewApproval }),
+      scope.webServer.register({ kind: 'exact', path: '/ent-hr/my-attendance', auth: 'required', handler: handleMyAttendance }),
+      scope.webServer.register({ kind: 'exact', path: '/ent-hr/my-payslip', auth: 'required', handler: handleMyPayslip }),
+      scope.webServer.register({ kind: 'exact', path: '/ent-hr/my-performance', auth: 'required', handler: handleMyPerformance }),
+      scope.webServer.register({ kind: 'exact', path: '/ent-hr/perf-calibration', auth: 'required', handler: handlePerfCalibration }),
       scope.webServer.register({ kind: 'exact', path: '/ent-hr/pinned', auth: 'required', handler: handlePinned }),
     ]
     return () => {

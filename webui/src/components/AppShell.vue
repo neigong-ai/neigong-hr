@@ -33,6 +33,10 @@
           <span class="hr-dot"></span>
           <span>考勤与薪酬</span>
         </router-link>
+        <router-link to="/performance" class="hr-nav-item" active-class="active">
+          <span class="hr-dot"></span>
+          <span>绩效考核</span>
+        </router-link>
         <router-link to="/policies" class="hr-nav-item" active-class="active">
           <span class="hr-dot"></span>
           <span>人事制度库</span>
