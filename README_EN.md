@@ -25,6 +25,8 @@
    - **Employees & New Hires** (All-Employee MCP token): Renders the interactive 6-step New-Hire Onboarding Checklist, 8 FAQ cards, multi-KB policy Q&A (strictly 3 public KBs), self-service certificate/leave requests, and `/hr` slash command.
    - **HR Directors & HRBPs** (HR Admin MCP token): Unlocks the Executive Cockpit (KPIs + SVG department budget chart + risk alerts), masked roster search, HITL approval review desk, and all 4 KBs (including HR-internal SOPs).
 
+![NeiGong-HR Architecture](./docs/screenshots/architecture.jpg)
+
 ---
 
 ## 2. Live Screenshots

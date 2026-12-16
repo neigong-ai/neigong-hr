@@ -119,41 +119,7 @@
 
 ## 6. 核心架构
 
-```mermaid
-flowchart TB
-  subgraph Clients["多端原生接入层"]
-    NGApp["内功台原生应用 @dsh-neigong/hr-app\n纯 MCP 驱动 · 自动识别全员/HR 角色分身 · /hr 斜杠命令"]
-    HRWeb["NeiGong-HR 独立治理后台 (:8095)\n花名册导入 / 多知识库运营 / 审批台 / 模型治理"]
-    ExtMCP["Octop / Cursor / 自研 Agent"]
-  end
-
-  subgraph Core["NeiGong-HR 服务层"]
-    MCP["双通道 HR MCP Server\nPOST /api/hr/mcp/v1 (13 工具 · -32003 越权拦截)"]
-    KBIso["多知识库可见范围守卫\nall_employees (3库) vs hr_only (内部指引)"]
-    Mask["PII 隐私脱敏层\n手机号 / 证件号 / 薪酬区间"]
-    HITL["Human-in-the-Loop 事务审批引擎\npending → 人工核对快照 → 事务落库 + 审计日志"]
-  end
-
-  subgraph Engine["混合解耦引擎（独立内置 / 远端 NeiGong-Data 二选一）"]
-    Embedded["内置 NeiGong-Data 引擎\nMDL/Vanna NL2SQL + 多格式解析 + RRF 混合检索"]
-    Remote["远端 NeiGong-Data MCP\nNEIGONG_DATA_URL + API Key"]
-  end
-
-  PG[("PostgreSQL 16\nhr_biz.* 人事主库 + 4 专题知识库 + 审批与审计表")]
-
-  NGApp --> MCP
-  ExtMCP --> MCP
-  HRWeb --> KBIso
-  HRWeb --> Mask
-  HRWeb --> HITL
-  MCP --> KBIso
-  MCP --> Mask
-  MCP --> HITL
-  KBIso --> Embedded
-  Embedded -. 可选切换远端代理 .-> Remote
-  Embedded --> PG
-  HITL --> PG
-```
+![NeiGong-HR 系统架构](./docs/screenshots/architecture.jpg)
 
 ---
 
