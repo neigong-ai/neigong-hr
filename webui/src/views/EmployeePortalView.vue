@@ -40,6 +40,9 @@
           <button :class="{ active: portalTab === 'policy' }" @click="portalTab = 'policy'">
             全员制度问答与办事
           </button>
+          <button :class="{ active: portalTab === 'payroll' }" @click="portalTab = 'payroll'">
+            我的考勤与工资条（{{ myPayslips.length }}）
+          </button>
         </div>
         <span style="font-size:12.5px;color:var(--hr-text-muted)">
           已开放 {{ publicKbs.length }} 个全员知识库 · HR 内部指引与花名册数据已物理隔离
@@ -126,7 +129,7 @@
       </div>
 
       <!-- TAB 2: All-Employee Multi-KB Policy Q&A & Self-Service -->
-      <div v-else class="portal-grid">
+      <div v-else-if="portalTab === 'policy'" class="portal-grid">
         <section class="ng-card portal-qa">
           <div class="ng-card-head" style="flex-direction:column;align-items:flex-start;gap:10px">
             <div>
@@ -268,6 +271,71 @@
           </div>
         </section>
       </div>
+
+      <!-- TAB 3: My Attendance & Confidential Payslips (Zero-IDOR Self-Only) -->
+      <div v-else class="portal-grid">
+        <section class="ng-card">
+          <div class="ng-card-head">
+            <div>
+              <h2 class="ng-card-title">我的保密电子工资条</h2>
+              <p class="ng-card-sub">仅展示您本人已正式发放的月度薪酬明细（Zero-IDOR 强隔离，下载须校验登录身份并记入审计）</p>
+            </div>
+            <button class="ng-btn sm" @click="loadMyAttendanceAndPayroll">刷新</button>
+          </div>
+          <div v-if="!myPayslips.length" class="ng-card-body" style="color:var(--hr-text-muted);font-size:13px">
+            暂无已正式发放的个人工资条。
+          </div>
+          <div v-for="s in myPayslips" :key="s.id" class="payslip-item">
+            <div class="payslip-head">
+              <div>
+                <strong style="font-size:15px">{{ s.stat_month }} 月度工资单</strong>
+                <span class="ng-chip emerald" style="margin-left:8px">已发放</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px">
+                <div style="text-align:right">
+                  <div style="font-size:11px;color:var(--hr-text-muted)">税后实发</div>
+                  <strong style="font-size:17px;color:#059669">¥ {{ fmtMoney(s.net_pay) }}</strong>
+                </div>
+                <button class="ng-btn sm emerald" @click="downloadMyPayslipPdf(s)">下载保密 PDF</button>
+              </div>
+            </div>
+            <div class="payslip-grid">
+              <div><span>基本月薪</span><strong>¥ {{ fmtMoney(s.base_salary) }}</strong></div>
+              <div><span>加班工资</span><strong>¥ {{ fmtMoney(s.overtime_pay) }}</strong></div>
+              <div><span>餐补交通补贴</span><strong>¥ {{ fmtMoney(s.allowance) }}</strong></div>
+              <div><span>奖金激励</span><strong>¥ {{ fmtMoney(s.bonus) }}</strong></div>
+              <div><span>考勤扣款</span><strong style="color:#dc2626">-¥ {{ fmtMoney(s.attendance_deduction) }}</strong></div>
+              <div><span>个人社保</span><strong>-¥ {{ fmtMoney(s.social_security) }}</strong></div>
+              <div><span>个人公积金(12%)</span><strong>-¥ {{ fmtMoney(s.housing_fund) }}</strong></div>
+              <div><span>代扣个税</span><strong>-¥ {{ fmtMoney(s.income_tax) }}</strong></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="ng-card">
+          <div class="ng-card-head">
+            <div>
+              <h2 class="ng-card-title">我的月度考勤与加班汇总</h2>
+              <p class="ng-card-sub">实时同步自企业外部打卡系统（飞书/钉钉/考勤机），用于薪酬与调休核算</p>
+            </div>
+          </div>
+          <div v-if="!myAttendance.length" class="ng-card-body" style="color:var(--hr-text-muted);font-size:13px">
+            暂无本人月度考勤汇总记录。
+          </div>
+          <div v-for="a in myAttendance" :key="a.id" class="ng-list-row">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <strong style="font-size:14px">{{ a.stat_month }}</strong>
+                <span class="ng-chip indigo">来源：{{ a.source_label }}</span>
+              </div>
+              <div style="font-size:12.5px;color:var(--hr-text-muted);margin-top:4px">
+                应出勤 {{ a.work_days }} 天 · 实出勤 {{ a.actual_days }} 天 · 迟到 {{ a.late_count }} 次 · 请假 {{ a.leave_days }} 天
+              </div>
+            </div>
+            <span class="ng-chip emerald">加班 {{ a.overtime_hours }} h</span>
+          </div>
+        </section>
+      </div>
     </main>
 
     <!-- Self-Service Application Dialog -->
@@ -344,6 +412,8 @@ const questionInput = ref('');
 const asking = ref(false);
 const myRequests = ref([]);
 const myCerts = ref([]);
+const myAttendance = ref([]);
+const myPayslips = ref([]);
 
 const applyDialog = ref(false);
 const applyForm = ref({
@@ -488,12 +558,50 @@ async function downloadCertPdf(certNo) {
   }
 }
 
+function fmtMoney(v) {
+  return Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+async function loadMyAttendanceAndPayroll() {
+  const [attRes, payRes] = await Promise.all([
+    api.get('/api/hr/attendance').catch(() => ({ items: [] })),
+    api.get('/api/hr/payroll/my').catch(() => ({ items: [] })),
+  ]);
+  myAttendance.value = attRes.items || [];
+  myPayslips.value = payRes.items || [];
+}
+
+async function downloadMyPayslipPdf(slip) {
+  try {
+    const res = await fetch(`/api/hr/payroll/${slip.id}/pdf`, {
+      headers: { Authorization: `Bearer ${getToken()}` },
+    });
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson.message || `下载失败 (${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `payslip-${slip.emp_no}-${slip.stat_month}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } catch (err) {
+    ElMessage.error(err.message);
+  }
+}
+
 async function loadPortalData() {
-  const [kbRes, obRes, reqRes, certRes] = await Promise.all([
+  const [kbRes, obRes, reqRes, certRes, attRes, payRes] = await Promise.all([
     api.get('/api/hr/knowledge-bases'),
     api.get('/api/hr/portal/onboarding'),
     api.get('/api/hr/approvals?status=all'),
     api.get('/api/hr/certificates').catch(() => ({ items: [] })),
+    api.get('/api/hr/attendance').catch(() => ({ items: [] })),
+    api.get('/api/hr/payroll/my').catch(() => ({ items: [] })),
   ]);
   publicKbs.value = (kbRes.items || []).filter((k) => k.audience !== 'hr_only');
   onboardingKbId.value = obRes.onboarding_kb_id || 'kb_hr_onboarding';
@@ -502,6 +610,8 @@ async function loadPortalData() {
   faqs.value = obRes.faqs || [];
   myRequests.value = reqRes.items || [];
   myCerts.value = certRes.items || [];
+  myAttendance.value = attRes.items || [];
+  myPayslips.value = payRes.items || [];
 }
 
 function doLogout() {
@@ -752,7 +862,45 @@ onMounted(loadPortalData);
 .guide-item strong { font-size: 13px; color: var(--hr-text); }
 .guide-item span { font-size: 11.5px; color: var(--hr-text-muted); }
 
+.payslip-item {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--hr-border);
+}
+.payslip-item:last-child { border-bottom: none; }
+.payslip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.payslip-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--hr-border);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.payslip-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.payslip-grid span {
+  font-size: 11.5px;
+  color: var(--hr-text-muted);
+}
+.payslip-grid strong {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  color: var(--hr-text);
+}
+
 @media (max-width: 960px) {
   .portal-grid, .faq-grid { grid-template-columns: 1fr; }
+  .payslip-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 </style>

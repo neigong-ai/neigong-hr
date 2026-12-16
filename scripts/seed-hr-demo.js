@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import pg from 'pg';
 import { hashPassword, parseDocument } from 'neigong-data';
 import { ensureHrSchema } from '../src/core/hr-schema.js';
+import { computeMonthlyPayrollRow } from '../src/core/payslip-pdf.js';
 import { HR_STORAGE_DIR } from '../src/server/host.js';
 
 const { Pool } = pg;
@@ -807,6 +808,48 @@ export async function seedHrDemo(databaseUrl = DEFAULT_DB_URL) {
        ON CONFLICT (cert_no) DO NOTHING`,
       [projectId],
     );
+
+    // 11. Seed External Attendance Sync Log + Published Monthly Payslips (2026-02 & 2026-03)
+    const { rows: activeEmps } = await pool.query(`SELECT * FROM hr_biz.employees WHERE status <> '离职' ORDER BY emp_no`);
+    const { rows: attRows } = await pool.query(`SELECT * FROM hr_biz.attendance_monthly WHERE stat_month IN ('2026-02', '2026-03')`);
+    const attByKey = new Map(attRows.map((a) => [`${a.emp_no}:${a.stat_month}`, a]));
+
+    await pool.query(
+      `INSERT INTO public.hr_attendance_sync_logs
+       (id, project_id, source_system, stat_month, total_rows, upserted_rows, skipped_rows, actor_name, note)
+       VALUES
+       ('sync_demo_feishu_202602', $1, 'feishu', '2026-02', $2, $2, 0, '飞书考勤同步通道', '月结自动拉取 2026-02 飞书打卡汇总并核对已批请假单'),
+       ('sync_demo_feishu_202603', $1, 'feishu', '2026-03', $2, $2, 0, '飞书考勤同步通道', '月结自动拉取 2026-03 飞书打卡汇总并核对已批请假单')
+       ON CONFLICT (id) DO NOTHING`,
+      [projectId, activeEmps.length],
+    );
+
+    for (const month of ['2026-02', '2026-03']) {
+      for (const emp of activeEmps) {
+        const att = attByKey.get(`${emp.emp_no}:${month}`) || null;
+        const calc = computeMonthlyPayrollRow({ emp, att, bonus: month === '2026-03' && emp.perf_rating === 'S' ? 2000 : 0 });
+        await pool.query(
+          `INSERT INTO hr_biz.payroll_slips
+           (emp_no, stat_month, base_salary, overtime_pay, allowance, bonus, attendance_deduction, social_security, housing_fund, income_tax, gross_pay, net_pay, status, published_at, published_by, remark)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'published',now(),'林舒 · 人力总监','已结合飞书考勤月结汇总核算发放')
+           ON CONFLICT (emp_no, stat_month) DO NOTHING`,
+          [
+            emp.emp_no,
+            month,
+            calc.base_salary,
+            calc.overtime_pay,
+            calc.allowance,
+            calc.bonus,
+            calc.attendance_deduction,
+            calc.social_security,
+            calc.housing_fund,
+            calc.income_tax,
+            calc.gross_pay,
+            calc.net_pay,
+          ],
+        );
+      }
+    }
 
     console.log('[NeiGong-HR] Clean-room demo seed complete (星河数智科技 · 32 fictional employees · 4 KBs / 6 docs · 3 openings · 2 isolated MCPs).');
   } finally {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createSign, generateKeyPairSync } from 'node:crypto';
 import pg from 'pg';
+import XLSX from 'xlsx';
 import { createHrHost } from '../src/server/host.js';
 import { seedHrDemo } from '../scripts/seed-hr-demo.js';
 
@@ -305,8 +306,10 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
     assert.ok(adminTools.includes('hr_list_roster'));
     assert.ok(adminTools.includes('hr_list_candidates'));
     assert.ok(adminTools.includes('hr_list_my_certificates'));
+    assert.ok(adminTools.includes('hr_my_attendance'));
+    assert.ok(adminTools.includes('hr_my_payslip'));
     assert.ok(adminTools.includes('hr_review_approval'));
-    assert.equal(adminTools.length, 15, 'HR Admin MCP must expose all 15 HR tools');
+    assert.equal(adminTools.length, 17, 'HR Admin MCP must expose all 17 HR tools');
 
     const mcpAdminKbs = await apiJson(baseUrl, '/api/hr/mcp/v1', {
       method: 'POST',
@@ -346,6 +349,8 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
       'hr_list_knowledge_bases',
       'hr_list_my_certificates',
       'hr_list_my_requests',
+      'hr_my_attendance',
+      'hr_my_payslip',
       'hr_onboarding_checklist',
       'hr_onboarding_qa',
       'hr_propose_change',
@@ -495,7 +500,7 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
         body: { jsonrpc: '2.0', id: 91, method: 'tools/list', params: {} },
       });
       assert.equal(sysList.status, 200);
-      assert.equal(sysList.json.result.tools.length, 15);
+      assert.equal(sysList.json.result.tools.length, 17);
 
       const sysCallBlocked = await apiJson(baseUrl, '/api/hr/mcp/v1', {
         method: 'POST',
@@ -542,7 +547,7 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
         body: { jsonrpc: '2.0', id: 96, method: 'tools/list', params: {} },
       });
       assert.equal(empJwtList.status, 200);
-      assert.equal(empJwtList.json.result.tools.length, 8);
+      assert.equal(empJwtList.json.result.tools.length, 10);
 
       const empJwtKbs = await apiJson(baseUrl, '/api/hr/mcp/v1', {
         method: 'POST',
@@ -598,7 +603,7 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
         token: hrDirToken,
         body: { jsonrpc: '2.0', id: 100, method: 'tools/list', params: {} },
       });
-      assert.equal(hrDirList.json.result.tools.length, 15);
+      assert.equal(hrDirList.json.result.tools.length, 17);
 
       const hrDirReview = await apiJson(baseUrl, '/api/hr/mcp/v1', {
         method: 'POST',
@@ -740,17 +745,158 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
       assert.equal(postCand.rows[0]?.stage, 'hired');
       assert.equal(postCand.rows[0]?.hired_emp_no, hiredEmpNo);
 
-      // Cleanup temporary certificate, candidate & auto-hired test employee
+      // 12. External Attendance Sync/Import (DingTalk Webhook + Excel Upload) + Confidential Payroll & Zero-IDOR Payslip PDF
+      const syncAttRes = await apiJson(baseUrl, '/api/hr/attendance/sync', {
+        method: 'POST',
+        token: adminToken,
+        body: {
+          source_system: 'dingtalk',
+          stat_month: '2026-04',
+          note: '钉钉考勤 2026-04 月结同步测试',
+          records: [
+            { emp_no: 'EMP002', work_days: 22, actual_days: 22, late_count: 1, leave_days: 0, absent_days: 0, overtime_hours: 12 },
+            { emp_no: 'EMP001', work_days: 22, actual_days: 21, late_count: 4, leave_days: 1, absent_days: 0, overtime_hours: 4 },
+            { emp_no: 'EMP_NOT_FOUND', work_days: 22, actual_days: 22 },
+          ],
+        },
+      });
+      assert.equal(syncAttRes.status, 200);
+      assert.equal(syncAttRes.json.data.upserted, 2);
+      assert.equal(syncAttRes.json.data.skipped, 1);
+
+      // Real Excel (.xlsx) upload exported from external clock-in system
+      const attWb = XLSX.utils.book_new();
+      const attSheet = XLSX.utils.aoa_to_sheet([
+        ['工号', '应出勤天数', '实出勤天数', '迟到次数', '请假天数', '旷工天数', '加班小时'],
+        ['EMP002', 22, 22, 0, 0, 0, 14.5],
+      ]);
+      XLSX.utils.book_append_sheet(attWb, attSheet, '飞书考勤月结');
+      const attBuf = XLSX.write(attWb, { type: 'buffer', bookType: 'xlsx' });
+      const attFd = new FormData();
+      attFd.append('source_system', 'feishu');
+      attFd.append('stat_month', '2026-04');
+      attFd.append('file', new Blob([attBuf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'feishu-2026-04.xlsx');
+      const attImpRes = await fetch(`${baseUrl}/api/hr/attendance/import`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: attFd,
+      });
+      assert.equal(attImpRes.status, 200);
+      const attImpJson = await attImpRes.json();
+      assert.equal(attImpJson.data.upserted, 1);
+
+      // Employee GET /api/hr/attendance is strictly self-scoped (EMP002 only)
+      const empAttRes = await apiJson(baseUrl, '/api/hr/attendance', { token: empToken });
+      assert.equal(empAttRes.status, 200);
+      assert.ok(empAttRes.json.data.items.length >= 1);
+      assert.ok(empAttRes.json.data.items.every((r) => r.emp_no === 'EMP002'));
+      const aprAtt = empAttRes.json.data.items.find((r) => r.stat_month === '2026-04');
+      assert.equal(Number(aprAtt.overtime_hours), 14.5);
+
+      // HR CSV export returns UTF-8 CSV
+      const csvExp = await fetch(`${baseUrl}/api/hr/attendance/export?month=2026-04`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      assert.equal(csvExp.status, 200);
+      const csvText = await csvExp.text();
+      assert.ok(csvText.includes('EMP002') && csvText.includes('14.5'));
+
+      // Payroll: HRBP cannot view company payroll ledger (403); HR Admin generates 2026-04 draft
+      const hrbpLogin = await apiJson(baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { username: 'hrbp', password: 'Hrbp@NeiGong2026!' },
+      });
+      const hrbpToken = hrbpLogin.json.data?.access_token || hrbpLogin.json.data?.token;
+      const hrbpPayDenied = await apiJson(baseUrl, '/api/hr/payroll?month=2026-04', { token: hrbpToken });
+      assert.equal(hrbpPayDenied.status, 403);
+
+      const genPay = await apiJson(baseUrl, '/api/hr/payroll/generate', {
+        method: 'POST',
+        token: adminToken,
+        body: { stat_month: '2026-04' },
+      });
+      assert.equal(genPay.status, 200);
+      assert.ok(genPay.json.data.generated >= 20);
+
+      const adminAprPay = await apiJson(baseUrl, '/api/hr/payroll?month=2026-04', { token: adminToken });
+      assert.equal(adminAprPay.status, 200);
+      const emp002AprSlip = adminAprPay.json.data.items.find((s) => s.emp_no === 'EMP002');
+      const emp001AprSlip = adminAprPay.json.data.items.find((s) => s.emp_no === 'EMP001');
+      assert.ok(emp002AprSlip && Number(emp002AprSlip.overtime_pay) > 0, 'EMP002 2026-04 slip must include overtime pay');
+      assert.equal(emp002AprSlip.status, 'draft');
+
+      // Zero-IDOR + Draft isolation: employee CANNOT see draft 2026-04 nor download draft or EMP001's slip
+      const empMyBeforePub = await apiJson(baseUrl, '/api/hr/payroll/my', { token: empToken });
+      assert.ok(!empMyBeforePub.json.data.items.some((s) => s.stat_month === '2026-04'));
+      const draftDlBlocked = await fetch(`${baseUrl}/api/hr/payroll/${emp002AprSlip.id}/pdf`, {
+        headers: { Authorization: `Bearer ${empToken}` },
+      });
+      assert.equal(draftDlBlocked.status, 403);
+      const otherSlipBlocked = await fetch(`${baseUrl}/api/hr/payroll/${emp001AprSlip.id}/pdf`, {
+        headers: { Authorization: `Bearer ${empToken}` },
+      });
+      assert.equal(otherSlipBlocked.status, 403);
+
+      // Publish 2026-04 payslips -> employee sees it and downloads real confidential PDF (no ?token= allowed!)
+      const pubPay = await apiJson(baseUrl, '/api/hr/payroll/publish', {
+        method: 'POST',
+        token: adminToken,
+        body: { stat_month: '2026-04' },
+      });
+      assert.equal(pubPay.status, 200);
+      assert.ok(pubPay.json.data.published_count >= 20);
+
+      const empMyAfterPub = await apiJson(baseUrl, '/api/hr/payroll/my', { token: empToken });
+      assert.ok(empMyAfterPub.json.data.items.some((s) => s.stat_month === '2026-04'));
+
+      const payQueryTokRejected = await fetch(`${baseUrl}/api/hr/payroll/${emp002AprSlip.id}/pdf?token=${encodeURIComponent(empToken)}`);
+      assert.equal(payQueryTokRejected.status, 401);
+
+      const payPdfRes = await fetch(`${baseUrl}/api/hr/payroll/${emp002AprSlip.id}/pdf`, {
+        headers: { Authorization: `Bearer ${empToken}` },
+      });
+      assert.equal(payPdfRes.status, 200);
+      assert.equal(payPdfRes.headers.get('content-type'), 'application/pdf');
+      const payPdfBuf = Buffer.from(await payPdfRes.arrayBuffer());
+      assert.equal(payPdfBuf.subarray(0, 5).toString(), '%PDF-');
+      assert.ok(payPdfBuf.length > 5000);
+
+      // MCP ee_jwt hr_my_attendance & hr_my_payslip strictly self-scoped (EMP002)
+      const mcpAtt = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+        method: 'POST',
+        token: activeEmpToken,
+        body: { jsonrpc: '2.0', id: 120, method: 'tools/call', params: { name: 'hr_my_attendance', arguments: { stat_month: '2026-04', emp_no: 'EMP001' } } },
+      });
+      assert.equal(mcpAtt.json.result.structuredContent.emp_no, 'EMP002');
+      assert.equal(Number(mcpAtt.json.result.structuredContent.items[0].overtime_hours), 14.5);
+
+      const mcpPay = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+        method: 'POST',
+        token: activeEmpToken,
+        body: { jsonrpc: '2.0', id: 121, method: 'tools/call', params: { name: 'hr_my_payslip', arguments: { stat_month: '2026-04' } } },
+      });
+      assert.equal(mcpPay.json.result.structuredContent.emp_no, 'EMP002');
+      assert.equal(mcpPay.json.result.structuredContent.items.length, 1);
+      assert.ok(Number(mcpPay.json.result.structuredContent.items[0].net_pay) > 0);
+
+      // Cleanup temporary certificate, candidate, auto-hired test employee, and 2026-04 attendance/payroll
       await pool.query(`DELETE FROM public.hr_certificates WHERE cert_no=$1`, [issuedCertNo]);
       await pool.query(`DELETE FROM hr_biz.candidates WHERE id=$1`, [candId]);
       await pool.query(`DELETE FROM hr_biz.employees WHERE emp_no=$1`, [hiredEmpNo]);
+      await pool.query(`DELETE FROM hr_biz.payroll_slips WHERE stat_month='2026-04'`);
+      await pool.query(`DELETE FROM hr_biz.attendance_monthly WHERE stat_month='2026-04'`);
+      await pool.query(`DELETE FROM public.hr_attendance_sync_logs WHERE stat_month='2026-04'`);
     } finally {
       await jwks.close();
     }
   } finally {
     // Cleanup temporary test rows so demo DB stays spotless
     await pool.query(`DELETE FROM public.hr_runtime_settings WHERE key = 'neigong_ee_jwt'`);
-    await pool.query(`DELETE FROM hr_biz.employees WHERE emp_no = 'EMP999'`);
+    await pool.query(`DELETE FROM hr_biz.employees WHERE emp_no = 'EMP999' OR full_name = '顾青崖'`);
+    await pool.query(`DELETE FROM hr_biz.candidates WHERE full_name = '顾青崖'`);
+    await pool.query(`DELETE FROM hr_biz.payroll_slips WHERE stat_month = '2026-04'`);
+    await pool.query(`DELETE FROM hr_biz.attendance_monthly WHERE stat_month = '2026-04'`);
+    await pool.query(`DELETE FROM public.hr_attendance_sync_logs WHERE stat_month = '2026-04'`);
     if (createdReqIds.length) {
       await pool.query(`DELETE FROM public.hr_change_requests WHERE id = ANY($1::text[])`, [createdReqIds]);
     }

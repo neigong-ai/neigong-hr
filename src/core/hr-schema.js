@@ -44,8 +44,55 @@ CREATE TABLE IF NOT EXISTS hr_biz.attendance_monthly (
   work_days INT NOT NULL DEFAULT 21,
   actual_days NUMERIC(5,1) NOT NULL DEFAULT 21,
   late_count INT NOT NULL DEFAULT 0,
+  early_leave_count INT NOT NULL DEFAULT 0,
+  missing_punch_count INT NOT NULL DEFAULT 0,
   leave_days NUMERIC(5,1) NOT NULL DEFAULT 0,
+  absent_days NUMERIC(5,1) NOT NULL DEFAULT 0,
   overtime_hours NUMERIC(6,1) NOT NULL DEFAULT 0,
+  source_system TEXT NOT NULL DEFAULT 'feishu',
+  sync_batch_id TEXT NOT NULL DEFAULT '',
+  synced_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(emp_no, stat_month)
+);
+ALTER TABLE hr_biz.attendance_monthly ADD COLUMN IF NOT EXISTS early_leave_count INT NOT NULL DEFAULT 0;
+ALTER TABLE hr_biz.attendance_monthly ADD COLUMN IF NOT EXISTS missing_punch_count INT NOT NULL DEFAULT 0;
+ALTER TABLE hr_biz.attendance_monthly ADD COLUMN IF NOT EXISTS absent_days NUMERIC(5,1) NOT NULL DEFAULT 0;
+ALTER TABLE hr_biz.attendance_monthly ADD COLUMN IF NOT EXISTS source_system TEXT NOT NULL DEFAULT 'feishu';
+ALTER TABLE hr_biz.attendance_monthly ADD COLUMN IF NOT EXISTS sync_batch_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE hr_biz.attendance_monthly ADD COLUMN IF NOT EXISTS synced_at TIMESTAMPTZ NOT NULL DEFAULT now();
+
+CREATE TABLE IF NOT EXISTS public.hr_attendance_sync_logs (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  source_system TEXT NOT NULL DEFAULT 'feishu',
+  stat_month TEXT NOT NULL,
+  total_rows INT NOT NULL DEFAULT 0,
+  upserted_rows INT NOT NULL DEFAULT 0,
+  skipped_rows INT NOT NULL DEFAULT 0,
+  actor_name TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS hr_biz.payroll_slips (
+  id SERIAL PRIMARY KEY,
+  emp_no TEXT NOT NULL REFERENCES hr_biz.employees(emp_no) ON DELETE CASCADE,
+  stat_month TEXT NOT NULL,
+  base_salary NUMERIC(12,2) NOT NULL DEFAULT 0,
+  overtime_pay NUMERIC(12,2) NOT NULL DEFAULT 0,
+  allowance NUMERIC(12,2) NOT NULL DEFAULT 600,
+  bonus NUMERIC(12,2) NOT NULL DEFAULT 0,
+  attendance_deduction NUMERIC(12,2) NOT NULL DEFAULT 0,
+  social_security NUMERIC(12,2) NOT NULL DEFAULT 0,
+  housing_fund NUMERIC(12,2) NOT NULL DEFAULT 0,
+  income_tax NUMERIC(12,2) NOT NULL DEFAULT 0,
+  gross_pay NUMERIC(12,2) NOT NULL DEFAULT 0,
+  net_pay NUMERIC(12,2) NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'draft',
+  published_at TIMESTAMPTZ,
+  published_by TEXT NOT NULL DEFAULT '',
+  remark TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE(emp_no, stat_month)
 );
 
@@ -177,6 +224,9 @@ CREATE INDEX IF NOT EXISTS idx_hr_audit_project ON public.hr_audit_logs(project_
 CREATE INDEX IF NOT EXISTS idx_hr_kb_profiles_proj ON public.hr_kb_profiles(project_id, audience, sort_order);
 CREATE INDEX IF NOT EXISTS idx_hr_cert_emp ON public.hr_certificates(emp_no, issued_at DESC);
 CREATE INDEX IF NOT EXISTS idx_hr_cand_opening_stage ON hr_biz.candidates(opening_id, stage, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_hr_att_sync_proj ON public.hr_attendance_sync_logs(project_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_hr_payroll_month ON hr_biz.payroll_slips(stat_month, status);
+CREATE INDEX IF NOT EXISTS idx_hr_payroll_emp ON hr_biz.payroll_slips(emp_no, stat_month DESC);
 `;
 
 export async function ensureHrSchema(pool) {

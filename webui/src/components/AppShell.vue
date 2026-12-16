@@ -29,6 +29,10 @@
           <span class="hr-dot"></span>
           <span>招聘与录用</span>
         </router-link>
+        <router-link to="/attendance" class="hr-nav-item" active-class="active">
+          <span class="hr-dot"></span>
+          <span>考勤与薪酬</span>
+        </router-link>
         <router-link to="/policies" class="hr-nav-item" active-class="active">
           <span class="hr-dot"></span>
           <span>人事制度库</span>

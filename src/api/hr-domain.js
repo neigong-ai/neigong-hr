@@ -12,6 +12,7 @@ import {
   verifyEeJwt,
 } from '../core/ee-jwt.js';
 import { generateCertificatePdfBuffer } from '../core/cert-pdf.js';
+import { computeMonthlyPayrollRow, generatePayslipPdfBuffer } from '../core/payslip-pdf.js';
 import { parseResumeBuffer } from '../core/resume-parser.js';
 
 const REQUEST_TYPE_META = {
@@ -2064,6 +2065,471 @@ export function createHrDomainPlugin({ pool }) {
         return ok(res, { ...created, request_type_label: REQUEST_TYPE_META.hire_offer.label }, 'Offer 审批单已提交至变更审批台，批准后自动建档入职', 201);
       });
 
+      // ==================== 6.8 External Attendance Sync/Import & Confidential Payroll ====================
+      const VALID_ATT_SOURCES = new Set(['feishu', 'dingtalk', 'wecom', 'hardware_gate', 'excel_import', 'api_webhook', 'manual']);
+      const ATT_SOURCE_LABELS = {
+        feishu: '飞书考勤',
+        dingtalk: '钉钉考勤',
+        wecom: '企微打卡',
+        hardware_gate: '门禁考勤机',
+        excel_import: 'Excel 考勤表导入',
+        api_webhook: '外部 Webhook API',
+        manual: '手工校准',
+      };
+
+      async function resolveOwnEmpNo(hrCtx) {
+        const { rows } = await pool.query(
+          `SELECT emp_no FROM hr_biz.employees WHERE lower(username)=lower($1) OR ($2 <> '' AND lower(email)=lower($2)) LIMIT 1`,
+          [hrCtx.username || '', hrCtx.user?.email || ''],
+        );
+        return rows[0]?.emp_no || '';
+      }
+
+      async function upsertAttendanceBatch({ projectId, sourceSystem, statMonth, records, actorId, actorName, actorRole, note }) {
+        const src = VALID_ATT_SOURCES.has(String(sourceSystem || '').trim()) ? String(sourceSystem).trim() : 'api_webhook';
+        const batchId = `sync_${randomUUID().slice(0, 10)}`;
+        let upserted = 0;
+        let skipped = 0;
+        const skippedReasons = [];
+
+        for (const raw of records) {
+          const empNo = String(raw.emp_no ?? raw['工号'] ?? raw['员工工号'] ?? '').trim();
+          const rowMonth = String(raw.stat_month ?? raw['考勤月份'] ?? raw['月份'] ?? statMonth ?? '').trim();
+          if (!empNo || !/^\d{4}-\d{2}$/.test(rowMonth)) {
+            skipped += 1;
+            skippedReasons.push(`缺少有效工号或月份（${empNo || '空'} / ${rowMonth || '空'}）`);
+            continue;
+          }
+          const { rows: empRows } = await pool.query(`SELECT emp_no FROM hr_biz.employees WHERE emp_no=$1 LIMIT 1`, [empNo]);
+          if (!empRows.length) {
+            skipped += 1;
+            skippedReasons.push(`花名册未匹配工号 ${empNo}`);
+            continue;
+          }
+          const workDays = Math.max(0, Math.min(31, Number(raw.work_days ?? raw['应出勤天数'] ?? raw['应出勤'] ?? 21) || 21));
+          const actualDays = Math.max(0, Math.min(31, Number(raw.actual_days ?? raw['实出勤天数'] ?? raw['实出勤'] ?? workDays)));
+          const lateCount = Math.max(0, Number(raw.late_count ?? raw['迟到次数'] ?? raw['迟到'] ?? 0) || 0);
+          const earlyLeave = Math.max(0, Number(raw.early_leave_count ?? raw['早退次数'] ?? raw['早退'] ?? 0) || 0);
+          const missingPunch = Math.max(0, Number(raw.missing_punch_count ?? raw['缺卡次数'] ?? raw['缺卡'] ?? 0) || 0);
+          const leaveDays = Math.max(0, Number(raw.leave_days ?? raw['请假天数'] ?? raw['请假'] ?? 0) || 0);
+          const absentDays = Math.max(0, Number(raw.absent_days ?? raw['旷工天数'] ?? raw['旷工'] ?? 0) || 0);
+          const overtimeHours = Math.max(0, Number(raw.overtime_hours ?? raw['加班小时'] ?? raw['加班工时'] ?? raw['加班'] ?? 0) || 0);
+
+          await pool.query(
+            `INSERT INTO hr_biz.attendance_monthly
+             (emp_no, stat_month, work_days, actual_days, late_count, early_leave_count, missing_punch_count, leave_days, absent_days, overtime_hours, source_system, sync_batch_id, synced_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,now())
+             ON CONFLICT (emp_no, stat_month) DO UPDATE SET
+               work_days=EXCLUDED.work_days,
+               actual_days=EXCLUDED.actual_days,
+               late_count=EXCLUDED.late_count,
+               early_leave_count=EXCLUDED.early_leave_count,
+               missing_punch_count=EXCLUDED.missing_punch_count,
+               leave_days=EXCLUDED.leave_days,
+               absent_days=EXCLUDED.absent_days,
+               overtime_hours=EXCLUDED.overtime_hours,
+               source_system=EXCLUDED.source_system,
+               sync_batch_id=EXCLUDED.sync_batch_id,
+               synced_at=now()`,
+            [empNo, rowMonth, workDays, actualDays, lateCount, earlyLeave, missingPunch, leaveDays, absentDays, overtimeHours, src, batchId],
+          );
+          upserted += 1;
+        }
+
+        const effectiveMonth = /^\d{4}-\d{2}$/.test(String(statMonth || ''))
+          ? String(statMonth)
+          : String(records[0]?.stat_month || records[0]?.['考勤月份'] || new Date().toISOString().slice(0, 7));
+
+        await pool.query(
+          `INSERT INTO public.hr_attendance_sync_logs
+           (id, project_id, source_system, stat_month, total_rows, upserted_rows, skipped_rows, actor_name, note)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+          [batchId, projectId, src, effectiveMonth, records.length, upserted, skipped, actorName, note || `${ATT_SOURCE_LABELS[src] || src} 同步考勤记录`],
+        );
+
+        await writeAuditLog(pool, {
+          projectId,
+          actorId,
+          actorName,
+          actorRole,
+          action: 'attendance.sync',
+          targetType: 'attendance_batch',
+          targetId: batchId,
+          summary: `从「${ATT_SOURCE_LABELS[src] || src}」同步 ${effectiveMonth} 考勤：入库 ${upserted} 条、跳过 ${skipped} 条`,
+          detail: { source_system: src, stat_month: effectiveMonth, upserted, skipped },
+        });
+
+        return { batch_id: batchId, source_system: src, source_label: ATT_SOURCE_LABELS[src] || src, stat_month: effectiveMonth, total: records.length, upserted, skipped, skipped_reasons: skippedReasons.slice(0, 10) };
+      }
+
+      reg('GET', '/api/hr/attendance', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        if (!hrCtx.isHrManager) {
+          const myEmpNo = await resolveOwnEmpNo(hrCtx);
+          if (!myEmpNo) return ok(res, { emp_no: '', items: [] });
+          const { rows } = await pool.query(
+            `SELECT a.*, e.full_name, d.dept_name
+             FROM hr_biz.attendance_monthly a
+             JOIN hr_biz.employees e ON e.emp_no = a.emp_no
+             LEFT JOIN hr_biz.departments d ON d.dept_code = e.dept_code
+             WHERE a.emp_no = $1
+             ORDER BY a.stat_month DESC LIMIT 12`,
+            [myEmpNo],
+          );
+          return ok(res, {
+            emp_no: myEmpNo,
+            items: rows.map((r) => ({ ...r, source_label: ATT_SOURCE_LABELS[r.source_system] || r.source_system })),
+          });
+        }
+
+        const { rows: monthRows } = await pool.query(`SELECT DISTINCT stat_month FROM hr_biz.attendance_monthly ORDER BY stat_month DESC`);
+        const months = monthRows.map((m) => m.stat_month);
+        const month = String(url.searchParams.get('month') || months[0] || new Date().toISOString().slice(0, 7)).trim();
+        const deptCode = String(url.searchParams.get('dept_code') || '').trim();
+        const q = String(url.searchParams.get('q') || '').trim();
+
+        const conds = ['a.stat_month = $1'];
+        const vals = [month];
+        if (deptCode) {
+          vals.push(deptCode);
+          conds.push(`e.dept_code = $${vals.length}`);
+        }
+        if (q) {
+          vals.push(`%${q}%`);
+          const p = `$${vals.length}`;
+          conds.push(`(e.emp_no ILIKE ${p} OR e.full_name ILIKE ${p} OR d.dept_name ILIKE ${p})`);
+        }
+
+        const [rowsRes, syncLogsRes, leaveRes] = await Promise.all([
+          pool.query(
+            `SELECT a.*, e.full_name, e.dept_code, e.job_title, e.status AS emp_status, d.dept_name
+             FROM hr_biz.attendance_monthly a
+             JOIN hr_biz.employees e ON e.emp_no = a.emp_no
+             LEFT JOIN hr_biz.departments d ON d.dept_code = e.dept_code
+             WHERE ${conds.join(' AND ')}
+             ORDER BY a.overtime_hours DESC, a.late_count DESC, a.emp_no ASC`,
+            vals,
+          ),
+          pool.query(
+            `SELECT * FROM public.hr_attendance_sync_logs WHERE project_id=$1 ORDER BY created_at DESC LIMIT 12`,
+            [hrCtx.projectId],
+          ),
+          pool.query(
+            `SELECT target_emp_no, count(*)::int AS approved_leave_reqs
+             FROM public.hr_change_requests
+             WHERE project_id=$1 AND request_type='leave_request' AND status='approved'
+             GROUP BY target_emp_no`,
+            [hrCtx.projectId],
+          ),
+        ]);
+
+        const leaveMap = new Map(leaveRes.rows.map((r) => [r.target_emp_no, r.approved_leave_reqs]));
+        const items = rowsRes.rows.map((r) => ({
+          ...r,
+          source_label: ATT_SOURCE_LABELS[r.source_system] || r.source_system,
+          approved_leave_reqs: leaveMap.get(r.emp_no) || 0,
+          attendance_rate_pct: Number(r.work_days) > 0 ? Math.round((Number(r.actual_days) / Number(r.work_days)) * 1000) / 10 : 100,
+        }));
+
+        const totalWork = items.reduce((s, r) => s + Number(r.work_days || 0), 0);
+        const totalActual = items.reduce((s, r) => s + Number(r.actual_days || 0), 0);
+        const totalOvertime = Math.round(items.reduce((s, r) => s + Number(r.overtime_hours || 0), 0) * 10) / 10;
+        const totalLate = items.reduce((s, r) => s + Number(r.late_count || 0), 0);
+        const abnormalCount = items.filter((r) => Number(r.late_count) > 3 || Number(r.absent_days) > 0 || Number(r.missing_punch_count) > 2).length;
+
+        return ok(res, {
+          month,
+          months,
+          kpis: {
+            employee_count: items.length,
+            avg_attendance_rate_pct: totalWork > 0 ? Math.round((totalActual / totalWork) * 1000) / 10 : 100,
+            total_overtime_hours: totalOvertime,
+            total_late_count: totalLate,
+            abnormal_count: abnormalCount,
+          },
+          items,
+          sync_logs: syncLogsRes.rows.map((l) => ({ ...l, source_label: ATT_SOURCE_LABELS[l.source_system] || l.source_system })),
+        });
+      });
+
+      reg('POST', '/api/hr/attendance/sync', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const body = await readJsonBody(req);
+        const records = Array.isArray(body.records) ? body.records : [];
+        if (!records.length) return fail(res, 422, '请提供待同步的考勤记录数组（records）');
+        const result = await upsertAttendanceBatch({
+          projectId: hrCtx.projectId,
+          sourceSystem: body.source_system || 'api_webhook',
+          statMonth: body.stat_month || '',
+          records,
+          actorId: hrCtx.userId,
+          actorName: hrCtx.user.full_name || hrCtx.username,
+          actorRole: hrCtx.hrRole,
+          note: String(body.note || '').trim(),
+        });
+        return ok(res, result, `考勤同步完成：入库 ${result.upserted} 条，跳过 ${result.skipped} 条`);
+      });
+
+      reg('POST', '/api/hr/attendance/import', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const ct = String(req.headers['content-type'] || '');
+        if (!ct.includes('multipart/form-data')) {
+          return fail(res, 422, '请使用 multipart/form-data 上传 .xlsx 或 .csv 考勤汇总表');
+        }
+        const { fields, filename, buffer } = await parseMultipartFile(req);
+        if (!buffer || !buffer.length) return fail(res, 422, '上传的考勤文件为空');
+        const wb = XLSX.read(buffer, { type: 'buffer' });
+        const firstSheet = wb.SheetNames[0];
+        if (!firstSheet) return fail(res, 422, `文件 ${filename} 未包含有效工作表`);
+        const rawRows = XLSX.utils.sheet_to_json(wb.Sheets[firstSheet], { defval: '' });
+        if (!rawRows.length) return fail(res, 422, '考勤表中未读取到有效数据行');
+
+        const result = await upsertAttendanceBatch({
+          projectId: hrCtx.projectId,
+          sourceSystem: fields.source_system || 'excel_import',
+          statMonth: fields.stat_month || '',
+          records: rawRows,
+          actorId: hrCtx.userId,
+          actorName: hrCtx.user.full_name || hrCtx.username,
+          actorRole: hrCtx.hrRole,
+          note: `导入外部打卡文件「${filename}」`,
+        });
+        return ok(res, result, `已导入「${filename}」：入库 ${result.upserted} 条，跳过 ${result.skipped} 条`);
+      });
+
+      reg('GET', '/api/hr/attendance/export', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const month = String(url.searchParams.get('month') || '2026-03').trim();
+        const { rows } = await pool.query(
+          `SELECT a.emp_no, e.full_name, d.dept_name, a.stat_month, a.work_days, a.actual_days, a.late_count, a.early_leave_count, a.missing_punch_count, a.leave_days, a.absent_days, a.overtime_hours, a.source_system
+           FROM hr_biz.attendance_monthly a
+           JOIN hr_biz.employees e ON e.emp_no = a.emp_no
+           LEFT JOIN hr_biz.departments d ON d.dept_code = e.dept_code
+           WHERE a.stat_month = $1
+           ORDER BY d.dept_code, a.emp_no`,
+          [month],
+        );
+        const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+        const header = ['工号', '姓名', '部门', '月份', '应出勤天数', '实出勤天数', '迟到次数', '早退次数', '缺卡次数', '请假天数', '旷工天数', '加班小时', '数据来源'];
+        const csvLines = [
+          header.map(esc).join(','),
+          ...rows.map((r) => [
+            r.emp_no, r.full_name, r.dept_name || '', r.stat_month, r.work_days, r.actual_days,
+            r.late_count, r.early_leave_count, r.missing_punch_count, r.leave_days, r.absent_days,
+            r.overtime_hours, ATT_SOURCE_LABELS[r.source_system] || r.source_system,
+          ].map(esc).join(',')),
+        ];
+        const buf = Buffer.from('\uFEFF' + csvLines.join('\r\n'), 'utf8');
+        res.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Length': String(buf.length),
+          'Content-Disposition': `attachment; filename="attendance-${month}.csv"`,
+          'Cache-Control': 'no-store',
+        });
+        res.end(buf);
+      });
+
+      // ---- Confidential Payroll Ledger (hr_admin) & Zero-IDOR Personal Payslips ----
+      reg('GET', '/api/hr/payroll', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        if (hrCtx.hrRole !== 'hr_admin') {
+          return fail(res, 403, '权限不足：全员薪酬台账仅限 HR 系统管理员（hr_admin）查阅；员工本人请访问 /api/hr/payroll/my');
+        }
+        const { rows: monthRows } = await pool.query(`SELECT DISTINCT stat_month FROM hr_biz.payroll_slips ORDER BY stat_month DESC`);
+        const months = monthRows.map((m) => m.stat_month);
+        const month = String(url.searchParams.get('month') || months[0] || new Date().toISOString().slice(0, 7)).trim();
+        const { rows } = await pool.query(
+          `SELECT p.*, e.full_name, e.dept_code, e.job_title, e.job_level, e.city, d.dept_name
+           FROM hr_biz.payroll_slips p
+           JOIN hr_biz.employees e ON e.emp_no = p.emp_no
+           LEFT JOIN hr_biz.departments d ON d.dept_code = e.dept_code
+           WHERE p.stat_month = $1
+           ORDER BY d.dept_code, p.emp_no`,
+          [month],
+        );
+        const sum = (fn) => Math.round(rows.reduce((acc, r) => acc + Number(fn(r) || 0), 0) * 100) / 100;
+        return ok(res, {
+          month,
+          months,
+          summary: {
+            employee_count: rows.length,
+            published_count: rows.filter((r) => r.status === 'published').length,
+            draft_count: rows.filter((r) => r.status !== 'published').length,
+            total_gross_pay: sum((r) => r.gross_pay),
+            total_social_housing: sum((r) => Number(r.social_security) + Number(r.housing_fund)),
+            total_income_tax: sum((r) => r.income_tax),
+            total_net_pay: sum((r) => r.net_pay),
+          },
+          items: rows.map((r) => ({ ...r, pdf_url: `/api/hr/payroll/${r.id}/pdf` })),
+        });
+      });
+
+      reg('GET', '/api/hr/payroll/my', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        const myEmpNo = await resolveOwnEmpNo(hrCtx);
+        if (!myEmpNo) return ok(res, { emp_no: '', items: [] });
+        const { rows } = await pool.query(
+          `SELECT p.*, e.full_name, e.job_title, e.job_level, e.city, d.dept_name
+           FROM hr_biz.payroll_slips p
+           JOIN hr_biz.employees e ON e.emp_no = p.emp_no
+           LEFT JOIN hr_biz.departments d ON d.dept_code = e.dept_code
+           WHERE p.emp_no = $1 AND p.status = 'published'
+           ORDER BY p.stat_month DESC LIMIT 12`,
+          [myEmpNo],
+        );
+        return ok(res, {
+          emp_no: myEmpNo,
+          items: rows.map((r) => ({ ...r, pdf_url: `/api/hr/payroll/${r.id}/pdf` })),
+        });
+      });
+
+      reg('POST', '/api/hr/payroll/generate', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        if (hrCtx.hrRole !== 'hr_admin') return fail(res, 403, '权限不足：仅 HR 系统管理员可核算月度薪酬草稿');
+        const body = await readJsonBody(req);
+        const month = String(body.stat_month || new Date().toISOString().slice(0, 7)).trim();
+        if (!/^\d{4}-\d{2}$/.test(month)) return fail(res, 422, 'stat_month 须为 YYYY-MM 格式');
+
+        const [empsRes, attsRes] = await Promise.all([
+          pool.query(`SELECT * FROM hr_biz.employees WHERE status <> '离职' ORDER BY emp_no`),
+          pool.query(`SELECT * FROM hr_biz.attendance_monthly WHERE stat_month = $1`, [month]),
+        ]);
+        const attByEmp = new Map(attsRes.rows.map((a) => [a.emp_no, a]));
+        let generated = 0;
+        let skippedPublished = 0;
+
+        for (const emp of empsRes.rows) {
+          const { rows: exist } = await pool.query(
+            `SELECT id, status FROM hr_biz.payroll_slips WHERE emp_no=$1 AND stat_month=$2 LIMIT 1`,
+            [emp.emp_no, month],
+          );
+          if (exist[0]?.status === 'published') {
+            skippedPublished += 1;
+            continue;
+          }
+          const att = attByEmp.get(emp.emp_no) || null;
+          const calc = computeMonthlyPayrollRow({ emp, att, bonus: 0 });
+          await pool.query(
+            `INSERT INTO hr_biz.payroll_slips
+             (emp_no, stat_month, base_salary, overtime_pay, allowance, bonus, attendance_deduction, social_security, housing_fund, income_tax, gross_pay, net_pay, status, remark, updated_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'draft',$13,now())
+             ON CONFLICT (emp_no, stat_month) DO UPDATE SET
+               base_salary=EXCLUDED.base_salary,
+               overtime_pay=EXCLUDED.overtime_pay,
+               allowance=EXCLUDED.allowance,
+               attendance_deduction=EXCLUDED.attendance_deduction,
+               social_security=EXCLUDED.social_security,
+               housing_fund=EXCLUDED.housing_fund,
+               income_tax=EXCLUDED.income_tax,
+               gross_pay=EXCLUDED.gross_pay,
+               net_pay=EXCLUDED.net_pay,
+               remark=EXCLUDED.remark,
+               updated_at=now()
+             WHERE hr_biz.payroll_slips.status <> 'published'`,
+            [
+              emp.emp_no, month, calc.base_salary, calc.overtime_pay, calc.allowance, calc.bonus,
+              calc.attendance_deduction, calc.social_security, calc.housing_fund, calc.income_tax,
+              calc.gross_pay, calc.net_pay,
+              att ? `依据${ATT_SOURCE_LABELS[att.source_system] || att.source_system}月结考勤自动核算` : '按标准满勤核算（待同步外部打卡考勤）',
+            ],
+          );
+          generated += 1;
+        }
+
+        await writeAuditLog(pool, {
+          projectId: hrCtx.projectId,
+          actorId: hrCtx.userId,
+          actorName: hrCtx.user.full_name || hrCtx.username,
+          actorRole: hrCtx.hrRole,
+          action: 'payroll.generate',
+          targetType: 'payroll_month',
+          targetId: month,
+          summary: `核算 ${month} 月度工资单草稿：生成/更新 ${generated} 份，保留已发布 ${skippedPublished} 份`,
+        });
+
+        return ok(res, { stat_month: month, generated, skipped_published: skippedPublished }, `已核算 ${month} 薪酬草稿（${generated} 人）`);
+      });
+
+      reg('POST', '/api/hr/payroll/publish', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        if (hrCtx.hrRole !== 'hr_admin') return fail(res, 403, '权限不足：仅 HR 系统管理员可发放月度工资条');
+        const body = await readJsonBody(req);
+        const month = String(body.stat_month || '').trim();
+        if (!/^\d{4}-\d{2}$/.test(month)) return fail(res, 422, '请指定待发布的发薪月份（YYYY-MM）');
+
+        const { rows } = await pool.query(
+          `UPDATE hr_biz.payroll_slips
+           SET status='published', published_at=now(), published_by=$2, updated_at=now()
+           WHERE stat_month=$1 AND status='draft'
+           RETURNING id`,
+          [month, hrCtx.user.full_name || hrCtx.username],
+        );
+
+        await writeAuditLog(pool, {
+          projectId: hrCtx.projectId,
+          actorId: hrCtx.userId,
+          actorName: hrCtx.user.full_name || hrCtx.username,
+          actorRole: hrCtx.hrRole,
+          action: 'payroll.publish',
+          targetType: 'payroll_month',
+          targetId: month,
+          summary: `正式发放 ${month} 电子工资条（共发布 ${rows.length} 份，员工本人可在自助门户加密查阅）`,
+        });
+
+        return ok(res, { stat_month: month, published_count: rows.length }, `已发布 ${month} 电子工资条（${rows.length} 人）`);
+      });
+
+      reg('GET', '/api/hr/payroll/:id/pdf', async (req, res, params, url) => {
+        // Strict Authorization Bearer header ONLY (no ?token= leak!)
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        const slipId = Number(params.id);
+        if (!Number.isInteger(slipId) || slipId <= 0) return fail(res, 400, '无效的工资单编号');
+
+        const { rows } = await pool.query(
+          `SELECT p.*, e.full_name, e.job_title, e.job_level, e.city, d.dept_name
+           FROM hr_biz.payroll_slips p
+           JOIN hr_biz.employees e ON e.emp_no = p.emp_no
+           LEFT JOIN hr_biz.departments d ON d.dept_code = e.dept_code
+           WHERE p.id = $1 LIMIT 1`,
+          [slipId],
+        );
+        const slip = rows[0];
+        if (!slip) return fail(res, 404, '工资单不存在');
+
+        if (hrCtx.hrRole !== 'hr_admin') {
+          const myEmpNo = await resolveOwnEmpNo(hrCtx);
+          if (!myEmpNo || slip.emp_no !== myEmpNo) {
+            return fail(res, 403, '权限拦截（Zero-IDOR）：仅允许本人下载自己的已发放电子工资单');
+          }
+          if (slip.status !== 'published') {
+            return fail(res, 403, '该月度工资单尚未正式发放，暂不可下载');
+          }
+        }
+
+        const pdfBuffer = await generatePayslipPdfBuffer({ ...slip, company_name: '星河数智科技有限公司' });
+        await writeAuditLog(pool, {
+          projectId: hrCtx.projectId,
+          actorId: hrCtx.userId,
+          actorName: hrCtx.user.full_name || hrCtx.username,
+          actorRole: hrCtx.hrRole,
+          action: 'payroll.pdf_download',
+          targetType: 'payroll_slip',
+          targetId: String(slip.id),
+          summary: `下载保密电子工资单 PDF（${slip.stat_month} · ${slip.full_name} ${slip.emp_no}）`,
+        });
+
+        res.writeHead(200, {
+          'Content-Type': 'application/pdf',
+          'Content-Length': String(pdfBuffer.length),
+          'Content-Disposition': `attachment; filename="payslip-${slip.emp_no}-${slip.stat_month}.pdf"`,
+          'Cache-Control': 'no-store',
+        });
+        res.end(pdfBuffer);
+      });
+
       // ==================== 7. HR-Native Streamable HTTP MCP Server ====================
       const HR_MCP_INSTRUCTIONS =
         'NeiGong-HR 企业人力资源智能服务：支持通过静态分级令牌或内功台 ee_jwt 真实员工令牌调用。查询类工具均为只读且已自动脱敏；任何涉及人事写库或审批的变更必须通过 hr_propose_change（写入 pending 队列）与 hr_review_approval（人工复核后事务落库）完成。';
@@ -2238,6 +2704,31 @@ export function createHrDomainPlugin({ pool }) {
             type: 'object',
             properties: {
               emp_no: { type: 'string', description: '员工工号（启用 ee_jwt 时普通员工自动限定本人）' },
+            },
+          },
+        },
+        {
+          name: 'hr_my_attendance',
+          requiredScope: 'ask_doc',
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+          description: '查询员工本人的月度考勤与加班汇总（来自外部飞书/钉钉/企微打卡同步台账；启用 ee_jwt 时严格限定本人，防止越权）。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              stat_month: { type: 'string', description: '可选：指定月份（如 2026-03），不填返回最近 6 个月' },
+              emp_no: { type: 'string', description: '员工工号（普通员工启用 ee_jwt 时自动强制绑定本人）' },
+            },
+          },
+        },
+        {
+          name: 'hr_my_payslip',
+          requiredScope: 'ask_doc',
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+          description: '查询员工本人已正式发放的月度保密工资条明细（含应发、加班费、五险一金、个税与实发金额；强制 Zero-IDOR 本人隔离，草稿不可见）。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              stat_month: { type: 'string', description: '可选：指定发薪月份（如 2026-03），不填返回最近 3 个月已发工资条' },
             },
           },
         },
@@ -2792,6 +3283,68 @@ export function createHrDomainPlugin({ pool }) {
             textSummary = items.length
               ? `共查询到 ${items.length} 份已签发电子证明：` + items.map((c) => `${c.cert_no}（${c.purpose}，核验码 ${c.verify_code}）`).join('；')
               : '暂无已签发的电子证明。';
+          } else if (toolName === 'hr_my_attendance') {
+            const isAdminScope = scopes.includes('ask_data');
+            const targetEmpNo =
+              caller.authType === 'ee_jwt_user' && !isAdminScope
+                ? caller.boundEmpNo
+                : String(args.emp_no || caller.boundEmpNo || '').trim();
+            if (!targetEmpNo) {
+              return rpcErr(id, -32003, '身份绑定拦截：未匹配到员工工号，无法查询个人考勤汇总');
+            }
+            const month = String(args.stat_month || '').trim();
+            const { rows } = month
+              ? await pool.query(
+                  `SELECT a.*, e.full_name, d.dept_name
+                   FROM hr_biz.attendance_monthly a
+                   JOIN hr_biz.employees e ON e.emp_no = a.emp_no
+                   LEFT JOIN hr_biz.departments d ON d.dept_code = e.dept_code
+                   WHERE a.emp_no = $1 AND a.stat_month = $2`,
+                  [targetEmpNo, month],
+                )
+              : await pool.query(
+                  `SELECT a.*, e.full_name, d.dept_name
+                   FROM hr_biz.attendance_monthly a
+                   JOIN hr_biz.employees e ON e.emp_no = a.emp_no
+                   LEFT JOIN hr_biz.departments d ON d.dept_code = e.dept_code
+                   WHERE a.emp_no = $1 ORDER BY a.stat_month DESC LIMIT 6`,
+                  [targetEmpNo],
+                );
+            const items = rows.map((r) => ({ ...r, source_label: ATT_SOURCE_LABELS[r.source_system] || r.source_system }));
+            structured = { emp_no: targetEmpNo, count: items.length, caller: callerSummary, items };
+            textSummary = items.length
+              ? items.map((r) => `${r.stat_month}（来源：${r.source_label}）：应出勤 ${r.work_days} 天，实出勤 ${r.actual_days} 天，迟到 ${r.late_count} 次，请假 ${r.leave_days} 天，加班 ${r.overtime_hours} 小时`).join('\n')
+              : `暂未查到工号 ${targetEmpNo} 的考勤汇总记录。`;
+          } else if (toolName === 'hr_my_payslip') {
+            // Strictly self-scoped Zero-IDOR: NEVER allow cross-employee payslip queries via MCP!
+            const targetEmpNo = caller.boundEmpNo || '';
+            if (!targetEmpNo) {
+              return rpcErr(id, -32003, '隐私保护拦截（Zero-IDOR）：查询个人保密工资条必须使用内功台 ee_jwt 实名绑定本人身份');
+            }
+            const month = String(args.stat_month || '').trim();
+            const { rows } = month
+              ? await pool.query(
+                  `SELECT p.*, e.full_name, d.dept_name
+                   FROM hr_biz.payroll_slips p
+                   JOIN hr_biz.employees e ON e.emp_no = p.emp_no
+                   LEFT JOIN hr_biz.departments d ON d.dept_code = e.dept_code
+                   WHERE p.emp_no = $1 AND p.status = 'published' AND p.stat_month = $2`,
+                  [targetEmpNo, month],
+                )
+              : await pool.query(
+                  `SELECT p.*, e.full_name, d.dept_name
+                   FROM hr_biz.payroll_slips p
+                   JOIN hr_biz.employees e ON e.emp_no = p.emp_no
+                   LEFT JOIN hr_biz.departments d ON d.dept_code = e.dept_code
+                   WHERE p.emp_no = $1 AND p.status = 'published'
+                   ORDER BY p.stat_month DESC LIMIT 3`,
+                  [targetEmpNo],
+                );
+            const items = rows.map((r) => ({ ...r, pdf_url: `/api/hr/payroll/${r.id}/pdf` }));
+            structured = { emp_no: targetEmpNo, count: items.length, caller: callerSummary, items };
+            textSummary = items.length
+              ? items.map((s) => `${s.stat_month} 工资条（已发放）：应发 ¥${s.gross_pay}（含基本工资 ¥${s.base_salary}、加班费 ¥${s.overtime_pay}、补贴 ¥${s.allowance}），代扣社保 ¥${s.social_security} + 公积金 ¥${s.housing_fund} + 个税 ¥${s.income_tax}，税后实发 ¥${s.net_pay}`).join('\n')
+              : '暂无已正式发放的个人工资条。';
           } else if (toolName === 'hr_propose_change') {
             const reqType = String(args.request_type || '').trim();
             const meta = REQUEST_TYPE_META[reqType];
