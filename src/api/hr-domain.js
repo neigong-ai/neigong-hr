@@ -3,6 +3,14 @@ import Busboy from 'busboy';
 import XLSX from 'xlsx';
 import { ok, fail, sendJson, readJsonBody, maskPhone, maskIdCard, maskSalaryBand } from '../core/http-helpers.js';
 import { loadRemoteBridgeConfig, saveRemoteBridgeConfig, callRemoteMcp, testRemoteBridge } from '../core/remote-bridge.js';
+import {
+  loadEeJwtConfig,
+  saveEeJwtConfig,
+  testEeJwtIssuer,
+  extractEeJwtCandidate,
+  looksLikeJwt,
+  verifyEeJwt,
+} from '../core/ee-jwt.js';
 
 const REQUEST_TYPE_META = {
   confirm_probation: { label: '试用期转正', selfService: false },
@@ -1375,11 +1383,52 @@ export function createHrDomainPlugin({ pool }) {
         return ok(res, result, result.reachable ? '远端 NeiGong-Data MCP 连接成功' : (result.error || '连接失败'));
       });
 
+      // ==================== 6.5 DSH-NeiGong Unified Entrypoint (ee_jwt JWKS) Config ====================
+      reg('GET', '/api/hr/ee-jwt-config', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const cfg = await loadEeJwtConfig(pool);
+        return ok(res, cfg);
+      });
+
+      reg('PUT', '/api/hr/ee-jwt-config', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrAdmin(hrCtx);
+        const body = await readJsonBody(req);
+        const saved = await saveEeJwtConfig(pool, body);
+        await writeAuditLog(pool, {
+          projectId: hrCtx.projectId,
+          actorId: hrCtx.userId,
+          actorName: hrCtx.user.full_name || hrCtx.username,
+          actorRole: hrCtx.hrRole,
+          action: 'security.ee_jwt.update',
+          targetType: 'ee_jwt_config',
+          targetId: 'neigong_ee_jwt',
+          summary: `${saved.enabled ? '启用' : '停用'}内功台 ee_jwt 真实员工保权通道（Issuer: ${saved.issuer || '未配置'}，Audience: ${saved.audience}）`,
+          detail: saved,
+        });
+        return ok(res, saved, '内功台 ee_jwt 保权配置已保存');
+      });
+
+      reg('POST', '/api/hr/ee-jwt-config/test', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrAdmin(hrCtx);
+        const body = await readJsonBody(req);
+        const current = await loadEeJwtConfig(pool);
+        const issuer = String(body.issuer || current.issuer || '').trim().replace(/\/+$/, '');
+        const result = await testEeJwtIssuer(issuer);
+        return ok(res, result, result.reachable ? `JWKS 公钥拉取成功（共 ${result.key_count} 把 RSA 公钥）` : (result.error || 'JWKS 连接失败'));
+      });
+
       // ==================== 7. HR-Native Streamable HTTP MCP Server ====================
+      const HR_MCP_INSTRUCTIONS =
+        'NeiGong-HR 企业人力资源智能服务：支持通过静态分级令牌或内功台 ee_jwt 真实员工令牌调用。查询类工具均为只读且已自动脱敏；任何涉及人事写库或审批的变更必须通过 hr_propose_change（写入 pending 队列）与 hr_review_approval（人工复核后事务落库）完成。';
+
       const HR_MCP_TOOLS = [
         {
           name: 'hr_ask_hybrid',
           requiredScope: 'ask_data',
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
           description: 'HR 智能混合分析：自动识别人事数据查询、制度问答或复合问题，并行执行只读 SQL（自动脱敏）与人事制度页码溯源。',
           inputSchema: {
             type: 'object',
@@ -1390,6 +1439,7 @@ export function createHrDomainPlugin({ pool }) {
         {
           name: 'hr_ask_data',
           requiredScope: 'ask_data',
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
           description: 'HR 只读问数：基于人事语义层（MDL + Vanna）执行只读 SQL 查询，自动对手机号、证件号、薪资实施字段脱敏。',
           inputSchema: {
             type: 'object',
@@ -1400,12 +1450,14 @@ export function createHrDomainPlugin({ pool }) {
         {
           name: 'hr_cockpit_summary',
           requiredScope: 'ask_data',
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
           description: '获取 HR 经营驾驶舱实时指标：在岗人数、编制执行率、各部门满编/缺编情况、试用期与合同到期风险预警、待审批单数。',
           inputSchema: { type: 'object', properties: {} },
         },
         {
           name: 'hr_list_roster',
           requiredScope: 'ask_data',
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
           description: '查询脱敏员工花名册（支持按关键词、部门编码、在岗状态筛选），自动对手机号、证件号与基本月薪执行脱敏掩码。',
           inputSchema: {
             type: 'object',
@@ -1420,6 +1472,7 @@ export function createHrDomainPlugin({ pool }) {
         {
           name: 'hr_list_pending_approvals',
           requiredScope: 'ask_data',
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
           description: '查询 HR 变更审批台中等待人工复核的变更单列表（含变更前档案快照与拟执行变更内容）。',
           inputSchema: {
             type: 'object',
@@ -1431,6 +1484,7 @@ export function createHrDomainPlugin({ pool }) {
         {
           name: 'hr_review_approval',
           requiredScope: 'ask_data',
+          annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
           description: 'HR 人工复核审批单（Human-in-the-Loop）：经人工核对前后快照后批准执行（事务落库 + 不可篡改审计）或驳回申请。',
           inputSchema: {
             type: 'object',
@@ -1438,7 +1492,7 @@ export function createHrDomainPlugin({ pool }) {
               request_id: { type: 'string', description: '审批单 ID（如 hreq_demo_probation_01）' },
               decision: { type: 'string', enum: ['approve', 'reject'], description: '审批决定：approve 或 reject' },
               review_note: { type: 'string', description: '审批意见说明' },
-              reviewer_name: { type: 'string', description: '审批人姓名' },
+              reviewer_name: { type: 'string', description: '审批人姓名（启用 ee_jwt 时自动绑定真实审批人）' },
             },
             required: ['request_id', 'decision'],
           },
@@ -1446,18 +1500,20 @@ export function createHrDomainPlugin({ pool }) {
         {
           name: 'hr_list_knowledge_bases',
           requiredScope: 'ask_doc',
-          description: '获取当前令牌获批访问的人事专题知识库清单（全员令牌仅返回全员可见库，自动物理隐藏 HR 内部指引库）。',
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+          description: '获取当前身份获批访问的人事专题知识库清单（普通员工仅返回全员可见库，自动物理隐藏 HR 内部指引库）。',
           inputSchema: { type: 'object', properties: {} },
         },
         {
           name: 'hr_onboarding_checklist',
           requiredScope: 'ask_doc',
+          annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
           description: '读取或保存新员工 6 步入职通关清单、8 大高频 FAQ 与个人完成进度。',
           inputSchema: {
             type: 'object',
             properties: {
               action: { type: 'string', enum: ['get', 'update'], description: 'get 读取或 update 保存进度' },
-              actor_id: { type: 'string', description: '员工标识（如用户名或工号）' },
+              actor_id: { type: 'string', description: '员工标识（启用 ee_jwt 时自动绑定当前员工工号）' },
               completed_keys: { type: 'array', items: { type: 'string' }, description: '已完成清单项 key 列表' },
             },
           },
@@ -1465,12 +1521,13 @@ export function createHrDomainPlugin({ pool }) {
         {
           name: 'hr_list_my_requests',
           requiredScope: 'ask_doc',
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
           description: '查询员工本人提交的自助办事申请进度（在职/收入证明、休假/调休申请的审核状态与电子证明编号）。',
           inputSchema: {
             type: 'object',
             properties: {
-              requester_name: { type: 'string', description: '申请人姓名或用户名' },
-              emp_no: { type: 'string', description: '员工工号（可选）' },
+              requester_name: { type: 'string', description: '申请人姓名或用户名（启用 ee_jwt 时自动限定本人）' },
+              emp_no: { type: 'string', description: '员工工号（启用 ee_jwt 时普通员工自动限定本人）' },
               limit: { type: 'number', description: '返回条数（默认 20）' },
             },
           },
@@ -1478,7 +1535,8 @@ export function createHrDomainPlugin({ pool }) {
         {
           name: 'hr_ask_policy',
           requiredScope: 'ask_doc',
-          description: '查询企业人事制度知识库（支持按 kb_id 指定知识库；全员令牌自动隔离 HR 内部库），返回带文档名称与页码角标的依据。',
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+          description: '查询企业人事制度知识库（支持按 kb_id 指定知识库；普通员工自动隔离 HR 内部库），返回带文档名称与页码角标的依据。',
           inputSchema: {
             type: 'object',
             properties: {
@@ -1491,6 +1549,7 @@ export function createHrDomainPlugin({ pool }) {
         {
           name: 'hr_onboarding_qa',
           requiredScope: 'ask_doc',
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
           description: '新人入职专属答疑：检索「新人入职与答疑手册」知识库，解答报到材料、工牌/VPN、导师制、试用期目标、发薪日与报销等高频新人问题。',
           inputSchema: {
             type: 'object',
@@ -1501,7 +1560,8 @@ export function createHrDomainPlugin({ pool }) {
         {
           name: 'hr_search_policies',
           requiredScope: 'ask_doc',
-          description: '按关键词在人事制度知识库中执行混合检索，返回匹配度最高的制度分段与页码（全员令牌自动隔离 HR 内部库）。',
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+          description: '按关键词在人事制度知识库中执行混合检索，返回匹配度最高的制度分段与页码（普通员工自动隔离 HR 内部库）。',
           inputSchema: {
             type: 'object',
             properties: {
@@ -1515,7 +1575,8 @@ export function createHrDomainPlugin({ pool }) {
         {
           name: 'hr_propose_change',
           requiredScope: 'ask_doc',
-          description: '发起人事变更申请单（Human-in-the-Loop）：仅写入待审批队列（pending），绝不直接改写人事数据库。全员只读令牌仅限发起在职证明与休假申请。',
+          annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+          description: '发起人事变更申请单（Human-in-the-Loop）：仅写入待审批队列（pending），绝不直接改写人事数据库。普通员工仅限为本人发起在职证明与休假申请。',
           inputSchema: {
             type: 'object',
             properties: {
@@ -1524,8 +1585,8 @@ export function createHrDomainPlugin({ pool }) {
                 enum: ['confirm_probation', 'transfer', 'salary_adjust', 'offboard', 'employment_cert', 'leave_request'],
                 description: '变更类型',
               },
-              target_emp_no: { type: 'string', description: '目标员工工号（如 EMP012）' },
-              requester_name: { type: 'string', description: '发起人姓名或调用方名称' },
+              target_emp_no: { type: 'string', description: '目标员工工号（启用 ee_jwt 时普通员工自动绑定本人）' },
+              requester_name: { type: 'string', description: '发起人姓名或调用方名称（启用 ee_jwt 时自动绑定真实员工）' },
               reason: { type: 'string', description: '申请原因说明' },
               payload: { type: 'object', description: '变更参数（如 new_dept_code / new_job_title / days / purpose）' },
             },
@@ -1534,45 +1595,212 @@ export function createHrDomainPlugin({ pool }) {
         },
       ];
 
-      async function authenticateMcpGroup(req) {
+      async function authenticateMcpCaller(req, projectIdParam = '') {
+        // 1. Static publish-group API key (backward-compatible standalone / dual-token mode)
         const auth = String(req.headers.authorization || '');
-        const bearer = /^Bearer\s+([^\s]+)$/i.exec(auth)?.[1] || String(req.headers['x-api-key'] || '').trim();
-        if (!bearer) return null;
-        const { rows } = await pool.query(
-          `SELECT * FROM public.ng_publish_groups WHERE api_key = $1 AND is_enabled = TRUE LIMIT 1`,
-          [bearer],
-        );
-        return rows[0] || null;
+        const staticBearer = /^Bearer\s+([^\s]+)$/i.exec(auth)?.[1] || String(req.headers['x-api-key'] || '').trim();
+        if (staticBearer && !looksLikeJwt(staticBearer)) {
+          const { rows } = await pool.query(
+            `SELECT * FROM public.ng_publish_groups WHERE api_key = $1 AND is_enabled = TRUE LIMIT 1`,
+            [staticBearer],
+          );
+          if (rows[0]) {
+            const group = rows[0];
+            const scopes = Array.isArray(group.allowed_modes_json) ? group.allowed_modes_json : [];
+            const isHrManager = scopes.includes('ask_data');
+            return {
+              authType: 'api_key',
+              group,
+              projectId: group.project_id,
+              serviceName: group.name,
+              scopes,
+              isSystem: false,
+              isHrManager,
+              actorId: `mcp:${group.id}`,
+              actorName: group.name,
+              actorRole: isHrManager ? 'mcp_hr_admin' : 'mcp_employee',
+              emp: null,
+              boundEmpNo: '',
+            };
+          }
+        }
+
+        // 2. DSH-NeiGong outbound `ee_jwt` (RS256 JWKS real per-user identity & fail-closed revocation)
+        const eeCfg = await loadEeJwtConfig(pool);
+        const jwtCandidate =
+          extractEeJwtCandidate(req, eeCfg.header_name) ||
+          (eeCfg.header_name !== 'authorization' ? extractEeJwtCandidate(req, 'authorization') : '');
+
+        if (jwtCandidate && looksLikeJwt(jwtCandidate)) {
+          if (!eeCfg.enabled) {
+            throw Object.assign(new Error('未启用内功台 ee_jwt 验签：请先在 MCP 连接中心配置 NEIGONG_EE_ISSUER'), {
+              status: 401,
+              rpcCode: -32001,
+            });
+          }
+          const payload = await verifyEeJwt(jwtCandidate, eeCfg);
+          const projectId = await resolveDefaultProjectId(pool, projectIdParam);
+
+          // System discovery token (`sub === "system"` or `sys === true`):
+          // allowed ONLY for initialize / ping / tools/list; strictly rejected on tools/call!
+          if (payload.sys === true || String(payload.sub || '').toLowerCase() === 'system') {
+            return {
+              authType: 'ee_jwt_system',
+              group: null,
+              projectId,
+              serviceName: '内功台系统发现通道（ee_jwt system）',
+              scopes: ['ask_data', 'ask_doc'],
+              isSystem: true,
+              isHrManager: false,
+              actorId: 'ee_jwt:system',
+              actorName: 'dsh-neigong-system',
+              actorRole: 'ee_jwt_system',
+              emp: null,
+              boundEmpNo: '',
+              jwtPayload: payload,
+            };
+          }
+
+          // Real employee identity binding + resignation Fail-Closed check
+          const preferredUsername = String(payload.preferred_username || '').trim();
+          const email = String(payload.email || '').trim();
+          const sub = String(payload.sub || '').trim();
+
+          const { rows: empRows } = await pool.query(
+            `SELECT e.*, d.dept_name
+             FROM hr_biz.employees e
+             LEFT JOIN hr_biz.departments d ON d.dept_code = e.dept_code
+             WHERE ($1 <> '' AND lower(e.username) = lower($1))
+                OR ($2 <> '' AND lower(e.email) = lower($2))
+                OR ($3 <> '' AND (lower(e.emp_no) = lower($3) OR lower(e.username) = lower($3)))
+             ORDER BY
+               (CASE WHEN $1 <> '' AND lower(e.username) = lower($1) THEN 0
+                     WHEN $2 <> '' AND lower(e.email) = lower($2) THEN 1
+                     ELSE 2 END),
+               e.emp_no ASC
+             LIMIT 1`,
+            [preferredUsername, email, sub],
+          );
+
+          if (!empRows.length) {
+            throw Object.assign(
+              new Error(`身份保权拦截（Fail-Closed）：人事花名册中未匹配到账号「${preferredUsername || email || sub || '未知'}」对应的在职档案`),
+              { status: 403, rpcCode: -32003 },
+            );
+          }
+
+          const emp = empRows[0];
+          if (emp.status === '离职') {
+            throw Object.assign(
+              new Error(`身份保权拦截：员工 ${emp.full_name}（${emp.emp_no}）已离职，HR MCP 访问权限已实时回收`),
+              { status: 403, rpcCode: -32003 },
+            );
+          }
+
+          // Resolve HR admin/HRBP role from ng_users + ng_project_members (default Fail-Closed to employee scope)
+          const { rows: userRows } = await pool.query(
+            `SELECT id, username, full_name, is_admin, is_active
+             FROM public.ng_users
+             WHERE ($1 <> '' AND lower(username) = lower($1))
+                OR ($2 <> '' AND lower(email) = lower($2))
+                OR ($3 <> '' AND lower(username) = lower($3))
+             LIMIT 1`,
+            [emp.username || preferredUsername, emp.email || email, sub],
+          );
+          const ngUser = userRows[0] || null;
+          if (ngUser && ngUser.is_active === false) {
+            throw Object.assign(
+              new Error(`身份保权拦截：账号 ${ngUser.username} 已被停用，禁止调用 HR MCP`),
+              { status: 403, rpcCode: -32003 },
+            );
+          }
+
+          let isHrManager = Boolean(ngUser?.is_admin);
+          if (!isHrManager && ngUser?.id) {
+            const { rows: memRows } = await pool.query(
+              `SELECT role FROM public.ng_project_members WHERE project_id=$1 AND user_id=$2 LIMIT 1`,
+              [projectId, ngUser.id],
+            );
+            const role = memRows[0]?.role || '';
+            if (role === 'project_admin' || role === 'project_maintainer') {
+              isHrManager = true;
+            }
+          }
+
+          return {
+            authType: 'ee_jwt_user',
+            group: null,
+            projectId,
+            serviceName: isHrManager ? '内功台 · HR 管理实名保权通道' : '内功台 · 全员实名保权通道',
+            scopes: isHrManager ? ['ask_data', 'ask_doc'] : ['ask_doc'],
+            isSystem: false,
+            isHrManager,
+            actorId: ngUser?.id || `ee:${sub || emp.emp_no}`,
+            actorName: emp.full_name,
+            actorRole: isHrManager ? 'ee_jwt_hr_admin' : 'ee_jwt_employee',
+            emp,
+            boundEmpNo: emp.emp_no,
+            jwtPayload: payload,
+          };
+        }
+
+        throw Object.assign(new Error('未认证：缺少或无效的 HR MCP Bearer Token / ee_jwt'), {
+          status: 401,
+          rpcCode: -32001,
+        });
       }
 
-      reg('GET', '/api/hr/mcp/v1', async (req, res) => {
-        const group = await authenticateMcpGroup(req);
-        if (!group) return fail(res, 401, '请提供有效的 HR MCP Bearer Token');
-        const scopes = Array.isArray(group.allowed_modes_json) ? group.allowed_modes_json : [];
-        const allowed = HR_MCP_TOOLS.filter((t) => scopes.includes(t.requiredScope));
+      function formatCallerSummary(caller) {
+        if (!caller.emp) return null;
+        return {
+          auth_type: caller.authType,
+          emp_no: caller.emp.emp_no,
+          full_name: caller.emp.full_name,
+          dept_code: caller.emp.dept_code,
+          dept_name: caller.emp.dept_name || caller.emp.dept_code,
+          job_title: caller.emp.job_title,
+          status: caller.emp.status,
+          role: caller.isHrManager ? 'hr_admin' : 'employee',
+        };
+      }
+
+      reg('GET', '/api/hr/mcp/v1', async (req, res, _params, url) => {
+        let caller;
+        try {
+          caller = await authenticateMcpCaller(req, url.searchParams.get('project_id') || '');
+        } catch (err) {
+          return fail(res, err.status || 401, err.message);
+        }
+        const allowed = HR_MCP_TOOLS.filter((t) => caller.scopes.includes(t.requiredScope));
         return ok(res, {
           protocol: 'MCP Streamable HTTP (JSON-RPC 2.0)',
           protocolVersion: '2025-03-26',
           server: 'neigong-hr-mcp',
-          service_name: group.name,
-          scopes,
-          tools: allowed.map(({ name, description }) => ({ name, description })),
+          service_name: caller.serviceName,
+          auth_type: caller.authType,
+          caller: formatCallerSummary(caller),
+          scopes: caller.scopes,
+          tools: allowed.map(({ name, description, annotations }) => ({ name, description, annotations })),
         });
       });
 
-      reg('POST', '/api/hr/mcp/v1', async (req, res) => {
+      reg('POST', '/api/hr/mcp/v1', async (req, res, _params, url) => {
         const rpcErr = (id, code, message, status = 200) =>
           sendJson(res, status, { jsonrpc: '2.0', id: id ?? null, error: { code, message } });
 
-        const group = await authenticateMcpGroup(req);
-        if (!group) return rpcErr(null, -32001, '未认证：缺少或无效的 HR MCP Bearer Token', 401);
+        let caller;
+        try {
+          caller = await authenticateMcpCaller(req, url.searchParams.get('project_id') || '');
+        } catch (err) {
+          return rpcErr(null, err.rpcCode || -32001, err.message, err.status || 401);
+        }
 
         const body = await readJsonBody(req);
         const id = body.id ?? null;
         const method = String(body.method || '');
         const params = body.params && typeof body.params === 'object' ? body.params : {};
-        const scopes = Array.isArray(group.allowed_modes_json) ? group.allowed_modes_json : [];
-        const projectId = group.project_id;
+        const scopes = caller.scopes;
+        const projectId = caller.projectId;
         const started = Date.now();
 
         if (method === 'initialize') {
@@ -1582,7 +1810,13 @@ export function createHrDomainPlugin({ pool }) {
             result: {
               protocolVersion: '2025-03-26',
               capabilities: { tools: { listChanged: false } },
-              serverInfo: { name: 'neigong-hr-mcp', version: '1.0.0', service: group.name },
+              serverInfo: {
+                name: 'neigong-hr-mcp',
+                version: '1.1.0',
+                service: caller.serviceName,
+                authType: caller.authType,
+              },
+              instructions: HR_MCP_INSTRUCTIONS,
             },
           });
         }
@@ -1592,21 +1826,35 @@ export function createHrDomainPlugin({ pool }) {
         if (method === 'tools/list') {
           const tools = HR_MCP_TOOLS
             .filter((t) => scopes.includes(t.requiredScope))
-            .map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+            .map(({ name, description, inputSchema, annotations }) => ({
+              name,
+              description,
+              inputSchema,
+              annotations,
+            }));
           return sendJson(res, 200, { jsonrpc: '2.0', id, result: { tools } });
         }
 
         if (method === 'tools/call') {
+          if (caller.isSystem) {
+            return rpcErr(
+              id,
+              -32003,
+              '权限拦截：内功台系统发现令牌（ee_jwt sub=system）仅允许 initialize 与 tools/list 工具目录同步，禁止执行数据面工具调用',
+            );
+          }
+
           const toolName = String(params.name || '');
           const args = params.arguments && typeof params.arguments === 'object' ? params.arguments : {};
           const spec = HR_MCP_TOOLS.find((t) => t.name === toolName);
           if (!spec) return rpcErr(id, -32601, `未知 HR MCP 工具: ${toolName}`);
           if (!scopes.includes(spec.requiredScope)) {
-            return rpcErr(id, -32003, `权限不足：当前服务「${group.name}」未授权 ${spec.requiredScope}，禁止调用 ${toolName}`);
+            return rpcErr(id, -32003, `权限不足：当前身份「${caller.actorName}（${caller.serviceName}）」未授权 ${spec.requiredScope}，禁止调用 ${toolName}`);
           }
 
           let structured = null;
           let textSummary = '';
+          const callerSummary = formatCallerSummary(caller);
 
           if (toolName === 'hr_ask_hybrid') {
             structured = await runHrHybridAsk(ctx, pool, { projectId, userId: null, sessionId: null, question: String(args.question || ''), mode: 'auto' });
@@ -1641,7 +1889,7 @@ export function createHrDomainPlugin({ pool }) {
               const allowedKbs = await listScopedKnowledgeBases(pool, projectId, { includeHrOnly: false });
               const allowedIds = new Set(allowedKbs.map((k) => k.id));
               if (reqKbId && !allowedIds.has(reqKbId)) {
-                return rpcErr(id, -32003, '权限不足：全员 MCP 令牌禁止检索 HR 内部知识库');
+                return rpcErr(id, -32003, '权限不足：普通员工权限禁止检索 HR 内部知识库');
               }
               const targetIds = reqKbId ? [reqKbId] : [...allowedIds];
               const allHits = (
@@ -1665,6 +1913,7 @@ export function createHrDomainPlugin({ pool }) {
             }
           } else if (toolName === 'hr_cockpit_summary') {
             structured = await computeHrOverview(pool, projectId);
+            if (callerSummary) structured.caller = callerSummary;
             const k = structured.kpis;
             textSummary = `当前在岗 ${k.active_headcount} 人（正式 ${k.regular_count} / 试用期 ${k.probation_count}），总编制 ${k.total_budget}，编制执行率 ${k.budget_utilization_pct}%，待人工审批变更单 ${k.pending_approvals_count} 项，实时风险预警 ${structured.alerts.length} 条。`;
           } else if (toolName === 'hr_list_roster') {
@@ -1720,13 +1969,15 @@ export function createHrDomainPlugin({ pool }) {
             const decision = args.decision === 'reject' ? 'reject' : 'approve';
             if (!reqId) return rpcErr(id, -32602, '缺少 request_id');
             try {
+              const effectiveReviewerName =
+                caller.authType === 'ee_jwt_user' ? caller.actorName : String(args.reviewer_name || caller.actorName);
               const resObj = await executeApprovalDecision(pool, {
                 projectId,
                 requestId: reqId,
                 decision,
-                reviewerId: `mcp:${group.id}`,
-                reviewerName: String(args.reviewer_name || group.name),
-                reviewerRole: 'mcp_hr_admin',
+                reviewerId: caller.actorId,
+                reviewerName: effectiveReviewerName,
+                reviewerRole: caller.actorRole,
                 reviewNote: String(args.review_note || ''),
               });
               structured = resObj.record;
@@ -1739,12 +1990,18 @@ export function createHrDomainPlugin({ pool }) {
             const items = await listScopedKnowledgeBases(pool, projectId, { includeHrOnly });
             structured = {
               scope: includeHrOnly ? 'hr_admin_all' : 'all_employees_only',
+              auth_type: caller.authType,
+              caller: callerSummary,
               count: items.length,
               items,
             };
             textSummary = `当前已授权 ${items.length} 个知识库：` + items.map((k) => `「${k.name}」(${k.audience === 'hr_only' ? '仅 HR 内部' : '全员可见'}, ${k.doc_count} 篇)`).join('、');
           } else if (toolName === 'hr_onboarding_checklist') {
-            const actorKey = String(args.actor_id || `mcp_actor_${group.id}`).trim() || `mcp_actor_${group.id}`;
+            // Zero-IDOR: when authenticated via ee_jwt, ALWAYS bind progress to the verified employee's emp_no!
+            const actorKey =
+              caller.authType === 'ee_jwt_user'
+                ? caller.boundEmpNo
+                : String(args.actor_id || `mcp_actor_${caller.group?.id || 'default'}`).trim() || 'mcp_actor_default';
             const action = args.action === 'update' ? 'update' : 'get';
             const validKeys = new Set(ONBOARDING_CHECKLIST.map((x) => x.key));
             let completedKeys = [];
@@ -1767,14 +2024,14 @@ export function createHrDomainPlugin({ pool }) {
             structured = {
               onboarding_kb_id: 'kb_hr_onboarding',
               onboarding_kb_name: '新人入职与答疑手册',
+              actor_id: actorKey,
+              caller: callerSummary,
               completed_keys: completedKeys,
               checklist,
               faqs: ONBOARDING_FAQS,
             };
             textSummary = `新员工入职通关清单共 ${checklist.length} 项（已完成 ${completedKeys.length}/${checklist.length}），附 ${ONBOARDING_FAQS.length} 条高频 FAQ。`;
           } else if (toolName === 'hr_list_my_requests') {
-            const reqName = String(args.requester_name || '').trim();
-            const empNo = String(args.emp_no || '').trim();
             const limit = Math.min(50, Math.max(1, Number(args.limit || 20)));
             const isAdminScope = scopes.includes('ask_data');
             const conds = ['project_id = $1'];
@@ -1782,12 +2039,21 @@ export function createHrDomainPlugin({ pool }) {
             if (!isAdminScope) {
               conds.push(`request_type IN ('employment_cert', 'leave_request')`);
             }
-            if (empNo) {
-              vals.push(empNo);
-              conds.push(`target_emp_no = $${vals.length}`);
-            } else if (reqName) {
-              vals.push(`%${reqName}%`);
-              conds.push(`(requester_name ILIKE $${vals.length} OR target_emp_name ILIKE $${vals.length})`);
+            if (caller.authType === 'ee_jwt_user' && !isAdminScope) {
+              // Zero-IDOR: force-filter to the verified employee's own emp_no / requester_id!
+              vals.push(caller.boundEmpNo);
+              vals.push(caller.actorId);
+              conds.push(`(target_emp_no = $${vals.length - 1} OR requester_id = $${vals.length})`);
+            } else {
+              const empNo = String(args.emp_no || '').trim();
+              const reqName = String(args.requester_name || '').trim();
+              if (empNo) {
+                vals.push(empNo);
+                conds.push(`target_emp_no = $${vals.length}`);
+              } else if (reqName) {
+                vals.push(`%${reqName}%`);
+                conds.push(`(requester_name ILIKE $${vals.length} OR target_emp_name ILIKE $${vals.length})`);
+              }
             }
             vals.push(limit);
             const { rows } = await pool.query(
@@ -1798,7 +2064,7 @@ export function createHrDomainPlugin({ pool }) {
               vals,
             );
             const items = rows.map((r) => ({ ...r, request_type_label: REQUEST_TYPE_META[r.request_type]?.label || r.request_type }));
-            structured = { count: items.length, items };
+            structured = { count: items.length, caller: callerSummary, items };
             textSummary = items.length
               ? `共查询到 ${items.length} 条自助办事申请记录。`
               : '暂无已提交的自助办事记录。';
@@ -1806,17 +2072,29 @@ export function createHrDomainPlugin({ pool }) {
             const reqType = String(args.request_type || '').trim();
             const meta = REQUEST_TYPE_META[reqType];
             if (!meta) return rpcErr(id, -32602, `不支持的变更类型: ${reqType}`);
-            // Enforce privilege separation: employee-scoped MCP token CANNOT propose HR admin writes!
+            // Enforce privilege separation: employee-scoped callers CANNOT propose HR admin writes!
             if (!scopes.includes('ask_data') && !meta.selfService) {
-              return rpcErr(id, -32003, `权限不足：全员自助 MCP 令牌仅可发起在职证明或休假申请，禁止发起 ${meta.label}`);
+              return rpcErr(id, -32003, `权限不足：普通员工仅可发起在职证明或休假申请，禁止发起 ${meta.label}`);
             }
+
+            const isBoundEmployee = caller.authType === 'ee_jwt_user' && !scopes.includes('ask_data');
+            const effectiveTargetEmpNo = isBoundEmployee
+              ? caller.boundEmpNo
+              : String(args.target_emp_no || (caller.boundEmpNo || '')).trim();
+            const effectiveRequesterName =
+              caller.authType === 'ee_jwt_user'
+                ? caller.actorName
+                : String(args.requester_name || caller.actorName).trim() || caller.actorName;
+            const effectiveSource =
+              caller.authType === 'ee_jwt_user' ? 'neigong_ee_jwt' : `mcp:${caller.serviceName}`;
+
             const created = await createPendingChangeRequest(pool, {
               projectId,
               requestType: reqType,
-              targetEmpNo: String(args.target_emp_no || '').trim(),
-              requesterId: `mcp:${group.id}`,
-              requesterName: String(args.requester_name || group.name),
-              source: `mcp:${group.name}`,
+              targetEmpNo: effectiveTargetEmpNo,
+              requesterId: caller.actorId,
+              requesterName: effectiveRequesterName,
+              source: effectiveSource,
               reason: String(args.reason || '').trim(),
               payload: args.payload && typeof args.payload === 'object' ? args.payload : {},
             });
@@ -1824,26 +2102,31 @@ export function createHrDomainPlugin({ pool }) {
               request_id: created.id,
               status: created.status,
               title: created.title,
+              target_emp_no: created.target_emp_no,
+              requester_name: created.requester_name,
+              caller: callerSummary,
               notice: '已创建待人工审批单（pending），不会直接修改人事数据库，请由 HR 在变更审批台复核后执行。',
             };
             textSummary = `已提交待审批变更单 ${created.id}（${created.title}），当前状态为 pending，等待 HR 人工复核后生效。`;
           }
 
           const latencyMs = Date.now() - started;
-          await pool.query(
-            `UPDATE public.ng_publish_groups SET call_count = call_count + 1, last_called_at = now(), updated_at = now() WHERE id = $1`,
-            [group.id],
-          );
+          if (caller.group?.id) {
+            await pool.query(
+              `UPDATE public.ng_publish_groups SET call_count = call_count + 1, last_called_at = now(), updated_at = now() WHERE id = $1`,
+              [caller.group.id],
+            );
+          }
           await writeAuditLog(pool, {
             projectId,
-            actorId: `mcp:${group.id}`,
-            actorName: group.name,
-            actorRole: scopes.includes('ask_data') ? 'mcp_hr_admin' : 'mcp_employee',
+            actorId: caller.actorId,
+            actorName: caller.actorName,
+            actorRole: caller.actorRole,
             action: `mcp.${toolName}`,
             targetType: 'mcp_tool',
             targetId: toolName,
-            summary: `MCP 服务「${group.name}」调用 ${toolName}（${latencyMs}ms）`,
-            detail: { arguments: args },
+            summary: `${caller.authType === 'ee_jwt_user' ? '内功台实名员工' : 'MCP 服务'}「${caller.actorName}」调用 ${toolName}（${latencyMs}ms）`,
+            detail: { auth_type: caller.authType, emp_no: caller.boundEmpNo || null, arguments: args },
           });
 
           return sendJson(res, 200, {

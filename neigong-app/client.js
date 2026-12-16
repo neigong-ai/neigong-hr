@@ -467,6 +467,7 @@ window.__ModuleLoader__.load({
       const [approvals, setApprovals] = useState([])
       const [confirmingId, setConfirmingId] = useState('')
       const [approvalNotice, setApprovalNotice] = useState('')
+      const [verifiedCaller, setVerifiedCaller] = useState(null)
 
       const isHrAdmin = Boolean(st.status?.isHrAdmin)
       const activeTab = st.activeTab || (isHrAdmin ? 'cockpit' : 'onboarding')
@@ -486,8 +487,14 @@ window.__ModuleLoader__.load({
             return
           }
           const jobs = [
-            apiFetch(API.kbs).then((r) => setKbs(r.items || [])).catch(() => {}),
-            apiFetch(API.onboarding).then((r) => setOnboarding(r)).catch(() => {}),
+            apiFetch(API.kbs).then((r) => {
+              setKbs(r.items || [])
+              if (r.caller) setVerifiedCaller(r.caller)
+            }).catch(() => {}),
+            apiFetch(API.onboarding).then((r) => {
+              setOnboarding(r)
+              if (r.caller) setVerifiedCaller(r.caller)
+            }).catch(() => {}),
             apiFetch(API.requests).then((r) => setMyRequests(r.items || [])).catch(() => {}),
           ]
           if (s.isHrAdmin) {
@@ -665,7 +672,11 @@ window.__ModuleLoader__.load({
             h(
               'span',
               { className: `nh-badge ${isHrAdmin ? 'indigo' : 'emerald'}` },
-              isHrAdmin ? 'HR 专属管理视角' : '全员安全隔离视角',
+              verifiedCaller
+                ? `实名保权 · ${verifiedCaller.full_name} (${verifiedCaller.dept_name || verifiedCaller.emp_no})`
+                : isHrAdmin
+                  ? 'HR 专属管理视角'
+                  : '全员安全隔离视角',
             ),
           ),
           h(

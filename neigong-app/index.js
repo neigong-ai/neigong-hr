@@ -359,10 +359,9 @@ export function apply(ctx, config = {}) {
       if (req.method === 'GET') {
         const q = parseQuery(req.url)
         try {
-          const out = await invokeHrTool(toolsService, q.get('connectionId') || '', 'hr_onboarding_checklist', {
-            action: 'get',
-            actor_id: q.get('actorId') || 'neigong_user',
-          })
+          const args = { action: 'get' }
+          if (q.get('actorId')) args.actor_id = q.get('actorId')
+          const out = await invokeHrTool(toolsService, q.get('connectionId') || '', 'hr_onboarding_checklist', args)
           return sendJson(res, 200, { ok: true, ...(out.structured || {}) })
         } catch (err) {
           const { status, payload } = formatError(err)
@@ -372,11 +371,12 @@ export function apply(ctx, config = {}) {
       const body = await requirePostJson(req, res)
       if (!body) return
       try {
-        const out = await invokeHrTool(toolsService, body.connectionId, 'hr_onboarding_checklist', {
+        const args = {
           action: 'update',
-          actor_id: String(body.actorId || 'neigong_user'),
           completed_keys: Array.isArray(body.completedKeys) ? body.completedKeys : [],
-        })
+        }
+        if (body.actorId) args.actor_id = String(body.actorId)
+        const out = await invokeHrTool(toolsService, body.connectionId, 'hr_onboarding_checklist', args)
         return sendJson(res, 200, { ok: true, ...(out.structured || {}) })
       } catch (err) {
         const { status, payload } = formatError(err)
@@ -418,13 +418,14 @@ export function apply(ctx, config = {}) {
       const body = await requirePostJson(req, res)
       if (!body) return
       try {
-        const out = await invokeHrTool(toolsService, body.connectionId, 'hr_propose_change', {
+        const args = {
           request_type: String(body.requestType || 'employment_cert'),
-          target_emp_no: String(body.targetEmpNo || ''),
-          requester_name: String(body.requesterName || '内功台员工'),
           reason: String(body.reason || '').trim(),
           payload: body.payload && typeof body.payload === 'object' ? body.payload : {},
-        })
+        }
+        if (body.targetEmpNo) args.target_emp_no = String(body.targetEmpNo)
+        if (body.requesterName) args.requester_name = String(body.requesterName)
+        const out = await invokeHrTool(toolsService, body.connectionId, 'hr_propose_change', args)
         return sendJson(res, 200, { ok: true, message: out.text, ...(out.structured || {}) })
       } catch (err) {
         const { status, payload } = formatError(err)
@@ -475,12 +476,13 @@ export function apply(ctx, config = {}) {
       const body = await requirePostJson(req, res)
       if (!body) return
       try {
-        const out = await invokeHrTool(toolsService, body.connectionId, 'hr_review_approval', {
+        const args = {
           request_id: String(body.requestId || ''),
           decision: body.decision === 'reject' ? 'reject' : 'approve',
           review_note: String(body.reviewNote || ''),
-          reviewer_name: String(body.reviewerName || 'HR 审批人'),
-        })
+        }
+        if (body.reviewerName) args.reviewer_name = String(body.reviewerName)
+        const out = await invokeHrTool(toolsService, body.connectionId, 'hr_review_approval', args)
         return sendJson(res, 200, { ok: true, message: out.text, record: out.structured || null })
       } catch (err) {
         const { status, payload } = formatError(err)

@@ -3,9 +3,60 @@
     <div class="ng-page-head">
       <div>
         <h1 class="ng-page-title">MCP 与生态集成</h1>
-        <p class="ng-page-sub">对外提供双通道权限隔离的标准 Streamable HTTP MCP 服务，并支持解耦对接远端 NeiGong-Data 底座。</p>
+        <p class="ng-page-sub">对外提供标准 Streamable HTTP MCP 服务，支持内功台 ee_jwt 真实员工保权单通道接入与静态分级令牌双模式。</p>
       </div>
       <span class="ng-chip dark">POST /api/hr/mcp/v1 · JSON-RPC 2.0</span>
+    </div>
+
+    <!-- DSH-NeiGong Unified Entrypoint (ee_jwt JWKS) Config -->
+    <div class="ng-card" style="margin-bottom:20px">
+      <div class="ng-card-head">
+        <div>
+          <h2 class="ng-card-title">内功台统一入口（ee_jwt 实名保权）配置</h2>
+          <p class="ng-card-sub">开启后，内功台只需配置 1 条企业连接并开启「转发当前用户身份（ee_jwt）」，系统自动按员工真实档案动态判权、本人绑定与离职秒级停权。</p>
+        </div>
+        <span class="ng-chip" :class="eeJwt.enabled ? 'emerald' : 'dark'">
+          {{ eeJwt.enabled ? '已启用实名保权' : '未启用（使用静态分级令牌）' }}
+        </span>
+      </div>
+      <div class="ng-card-body">
+        <div class="bridge-form">
+          <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+            <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:600;cursor:pointer">
+              <input v-model="eeJwt.enabled" type="checkbox" style="accent-color:#111827;width:15px;height:15px" />
+              启用内功台 RS256 JWKS 实名验签
+            </label>
+            <span v-if="eeJwt.jwks_url" style="font-size:12px;color:var(--hr-text-muted)">
+              公钥端点：<code>{{ eeJwt.jwks_url }}</code>
+            </span>
+          </div>
+
+          <div class="bridge-inputs">
+            <div>
+              <div class="field-lbl">内功台访问地址（NEIGONG_EE_ISSUER）</div>
+              <input v-model.trim="eeJwt.issuer" class="txt-input" style="width:100%" placeholder="例如 https://neigong.company.com" />
+            </div>
+            <div>
+              <div class="field-lbl">受众标识（Audience）</div>
+              <input v-model.trim="eeJwt.audience" class="txt-input" style="width:100%" placeholder="默认 neigong-hr" />
+            </div>
+            <div>
+              <div class="field-lbl">令牌请求头（Header Name）</div>
+              <input v-model.trim="eeJwt.header_name" class="txt-input" style="width:100%" placeholder="默认 authorization" />
+            </div>
+          </div>
+
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <button class="ng-btn" :disabled="testingJwks" @click="testEeJwt">
+              {{ testingJwks ? '拉取中...' : '测试拉取 JWKS 公钥' }}
+            </button>
+            <button class="ng-btn primary" :disabled="savingJwks" @click="saveEeJwt">
+              {{ savingJwks ? '保存中...' : '保存保权配置' }}
+            </button>
+            <span v-if="eeJwtTestMsg" style="font-size:12.5px;color:var(--hr-text-secondary)">{{ eeJwtTestMsg }}</span>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- Dual Isolated HR MCP Services -->
@@ -149,6 +200,17 @@ const bridge = ref({
 });
 const bridgeTestMsg = ref('');
 
+const eeJwt = ref({
+  enabled: false,
+  issuer: '',
+  audience: 'neigong-hr',
+  header_name: 'authorization',
+  jwks_url: '',
+});
+const eeJwtTestMsg = ref('');
+const testingJwks = ref(false);
+const savingJwks = ref(false);
+
 function hasDataScope(g) {
   return (g.allowed_modes_json || []).includes('ask_data');
 }
@@ -235,9 +297,10 @@ async function callTool() {
 }
 
 async function loadAll() {
-  const [pgRes, brRes] = await Promise.all([
+  const [pgRes, brRes, jwtRes] = await Promise.all([
     api.get(`/api/projects/${store.projectId}/publish-groups`),
     api.get('/api/hr/runtime-config'),
+    api.get('/api/hr/ee-jwt-config').catch(() => null),
   ]);
   groups.value = pgRes.items || pgRes || [];
   if (!debugToken.value && groups.value.length) debugToken.value = groups.value[0].api_key;
@@ -249,6 +312,54 @@ async function loadAll() {
     api_key: '',
   };
   store.engineMode = brRes.mode || 'embedded';
+  if (jwtRes) {
+    eeJwt.value = {
+      enabled: Boolean(jwtRes.enabled),
+      issuer: jwtRes.issuer || '',
+      audience: jwtRes.audience || 'neigong-hr',
+      header_name: jwtRes.header_name || 'authorization',
+      jwks_url: jwtRes.jwks_url || '',
+    };
+  }
+}
+
+async function testEeJwt() {
+  testingJwks.value = true;
+  eeJwtTestMsg.value = '正在拉取 /.well-known/jwks.json ...';
+  try {
+    const res = await api.post('/api/hr/ee-jwt-config/test', { issuer: eeJwt.value.issuer });
+    eeJwtTestMsg.value = res.reachable
+      ? `✓ JWKS 连通成功（${res.latency_ms}ms），加载 ${res.key_count} 把 RSA 公钥（kid: ${(res.kids || []).join(', ')}）`
+      : `✗ 拉取失败：${res.error}`;
+  } catch (err) {
+    eeJwtTestMsg.value = `✗ 测试失败：${err.message}`;
+  } finally {
+    testingJwks.value = false;
+  }
+}
+
+async function saveEeJwt() {
+  savingJwks.value = true;
+  try {
+    const res = await api.put('/api/hr/ee-jwt-config', {
+      enabled: eeJwt.value.enabled,
+      issuer: eeJwt.value.issuer,
+      audience: eeJwt.value.audience || 'neigong-hr',
+      header_name: eeJwt.value.header_name || 'authorization',
+    });
+    eeJwt.value = {
+      enabled: Boolean(res.enabled),
+      issuer: res.issuer || '',
+      audience: res.audience || 'neigong-hr',
+      header_name: res.header_name || 'authorization',
+      jwks_url: res.jwks_url || '',
+    };
+    ElMessage.success('内功台 ee_jwt 保权配置已保存');
+  } catch (err) {
+    ElMessage.error(err.message);
+  } finally {
+    savingJwks.value = false;
+  }
 }
 
 async function testBridge() {
@@ -329,6 +440,12 @@ onMounted(loadAll);
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 10px;
+}
+.field-lbl {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--hr-text-secondary);
+  margin-bottom: 5px;
 }
 @media (max-width: 960px) {
   .mcp-grid, .bridge-inputs { grid-template-columns: 1fr; }

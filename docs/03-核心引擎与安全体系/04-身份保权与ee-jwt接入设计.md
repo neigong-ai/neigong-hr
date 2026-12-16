@@ -1,10 +1,10 @@
 # 03-04 · 身份保权与内功台 `ee_jwt` 接入设计
 
-> 本文档定义 `NeiGong-HR` 作为企业自治业务系统，接入 **内功台（DSH-NeiGong）统一入口** 时的生产级身份保权规范（对应 Roadmap P0 里程碑）。
+> 本文档记录 `NeiGong-HR` 作为企业自治业务系统，接入 **内功台（DSH-NeiGong）统一入口** 时的生产级身份保权实现规范（**已实现并通过全量自动化 E2E 验证**，源码见 `src/core/ee-jwt.js` 与 `src/api/hr-domain.js`）。
 
 ## 1. 为什么从「双静态密钥」演进到「`ee_jwt` 实时员工身份验签」？
 
-| 对比维度 | 静态 Bearer Token 模式（当前已实现） | 内功台 `ee_jwt` 模式（生产级保权目标） |
+| 对比维度 | 静态 Bearer Token 模式（已支持） | 内功台 `ee_jwt` 模式（已上线 · 生产推荐） |
 | :--- | :--- | :--- |
 | **适用场景** | 独立运行、Octop、Cursor、快速演示 | 企业内功台统一入口生产部署 |
 | **内功台连接配置** | 需维护两套连接（全员 Token + HR 专属 Token） | **只需配 1 条 `NeiGong-HR` 企业连接**，自动按当前登录员工分权 |
@@ -31,5 +31,6 @@
      2. 查询 `public.ng_users` + `public.ng_project_members` 判断该员工是否为 `hr_admin` / `hrbp`：
         - 是 → 动态授予 `['ask_data', 'ask_doc']`（13 工具 + 4 知识库）；
         - 否 → 动态授予 `['ask_doc']`（7 工具 + 3 全员知识库，并锁定 `boundEmpNo = employee.emp_no`）。
-3. **12 项保权验证基线**：
-   - 接入后需配套 `scripts/verify-neigong-integration.mjs`，对普通在职员工、离职员工、未映射幽灵账号、IDOR 冒名提单/查单、越权查花名册/HR 内部库/调薪、HR 真实留痕审批逐项自动化验证。
+3. **自动化保权测试基线（已覆盖）**：
+   - `test/neigong-hr.test.js` 第 9 节内置本地 RS256 JWKS 模拟服务，每次 `npm test` 自动验证：全 13 工具 `annotations.readOnlyHint` 声明、`initialize.instructions`、`sub=system` 系统发现只读隔离、错误 `aud` 拒签、离职员工（`EMP011 韩叙`）秒级拒权、幽灵账号 Fail-Closed、普通员工（`EMP002 林致远`）防 IDOR 强制绑定本人、HR 总监（`EMP031 林舒`）实名审批写入 `hr_audit_logs`。
+   - WebUI「MCP 与生态集成」页面提供可视化 `ee_jwt` 配置卡（支持一键 `POST /api/hr/ee-jwt-config/test` 实测 JWKS 公钥拉取）。

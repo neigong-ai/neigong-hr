@@ -1,8 +1,46 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
+import { createSign, generateKeyPairSync } from 'node:crypto';
 import pg from 'pg';
 import { createHrHost } from '../src/server/host.js';
 import { seedHrDemo } from '../scripts/seed-hr-demo.js';
+
+function b64url(input) {
+  const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), 'utf8');
+  return buf.toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+function signRs256Jwt(payload, privateKey, kid = 'test-kid-1') {
+  const header = { alg: 'RS256', typ: 'JWT', kid };
+  const body = `${b64url(JSON.stringify(header))}.${b64url(JSON.stringify(payload))}`;
+  const signer = createSign('RSA-SHA256');
+  signer.update(body);
+  signer.end();
+  const sig = signer.sign(privateKey);
+  return `${body}.${b64url(sig)}`;
+}
+
+async function startMockJwksServer() {
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'test-kid-1', use: 'sig', alg: 'RS256' };
+  const server = http.createServer((req, res) => {
+    if (req.url === '/.well-known/jwks.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ keys: [jwk] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  return {
+    issuer: `http://127.0.0.1:${port}`,
+    sign: (claims) => signRs256Jwt(claims, privateKey, 'test-kid-1'),
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
 
 const { Pool } = pg;
 const DB_URL =
@@ -397,8 +435,198 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
     assert.equal(mcpEmpCert.status, 200);
     assert.equal(mcpEmpCert.json.result.structuredContent.status, 'pending');
     createdReqIds.push(mcpEmpCert.json.result.structuredContent.request_id);
+
+    // 9. MCP annotations.readOnlyHint + instructions + DSH-NeiGong `ee_jwt` RS256 JWKS Real-User Identity & Resignation Revocation
+    const mcpInit = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+      method: 'POST',
+      token: 'ngk_hr_admin_2026',
+      body: { jsonrpc: '2.0', id: 90, method: 'initialize', params: {} },
+    });
+    assert.equal(mcpInit.status, 200);
+    assert.ok(String(mcpInit.json.result.instructions || '').includes('NeiGong-HR'), 'initialize must return MCP instructions');
+
+    const toolsByName = Object.fromEntries(mcpAdminList.json.result.tools.map((t) => [t.name, t]));
+    for (const roName of [
+      'hr_ask_hybrid', 'hr_ask_data', 'hr_cockpit_summary', 'hr_list_roster', 'hr_list_pending_approvals',
+      'hr_list_knowledge_bases', 'hr_list_my_requests', 'hr_ask_policy', 'hr_onboarding_qa', 'hr_search_policies',
+    ]) {
+      assert.equal(toolsByName[roName]?.annotations?.readOnlyHint, true, `${roName} must advertise readOnlyHint: true`);
+    }
+    for (const rwName of ['hr_review_approval', 'hr_onboarding_checklist', 'hr_propose_change']) {
+      assert.equal(toolsByName[rwName]?.annotations?.readOnlyHint, false, `${rwName} must advertise readOnlyHint: false`);
+    }
+
+    const jwks = await startMockJwksServer();
+    try {
+      // Employee cannot access ee-jwt config
+      const empCfgDeny = await apiJson(baseUrl, '/api/hr/ee-jwt-config', { token: empToken });
+      assert.equal(empCfgDeny.status, 403);
+
+      // Admin tests JWKS & saves ee-jwt config
+      const jwksTest = await apiJson(baseUrl, '/api/hr/ee-jwt-config/test', {
+        method: 'POST',
+        token: adminToken,
+        body: { issuer: jwks.issuer },
+      });
+      assert.equal(jwksTest.status, 200);
+      assert.equal(jwksTest.json.data.reachable, true);
+      assert.equal(jwksTest.json.data.key_count, 1);
+
+      const saveJwt = await apiJson(baseUrl, '/api/hr/ee-jwt-config', {
+        method: 'PUT',
+        token: adminToken,
+        body: { enabled: true, issuer: jwks.issuer, audience: 'neigong-hr', header_name: 'authorization' },
+      });
+      assert.equal(saveJwt.status, 200);
+      assert.equal(saveJwt.json.data.enabled, true);
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      const makeJwt = (extra) => jwks.sign({ iss: jwks.issuer, aud: 'neigong-hr', iat: nowSec, exp: nowSec + 300, ...extra });
+
+      // 9a. System discovery token: tools/list returns all 13 tools, tools/call strictly blocked (-32003)
+      const sysToken = makeJwt({ sub: 'system', sys: true });
+      const sysList = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+        method: 'POST',
+        token: sysToken,
+        body: { jsonrpc: '2.0', id: 91, method: 'tools/list', params: {} },
+      });
+      assert.equal(sysList.status, 200);
+      assert.equal(sysList.json.result.tools.length, 13);
+
+      const sysCallBlocked = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+        method: 'POST',
+        token: sysToken,
+        body: { jsonrpc: '2.0', id: 92, method: 'tools/call', params: { name: 'hr_cockpit_summary', arguments: {} } },
+      });
+      assert.equal(sysCallBlocked.json.error.code, -32003);
+
+      // 9b. Wrong audience rejected (401)
+      const badAudToken = makeJwt({ sub: 'u_emp', preferred_username: 'employee', aud: 'wrong-app' });
+      const badAudRes = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+        method: 'POST',
+        token: badAudToken,
+        body: { jsonrpc: '2.0', id: 93, method: 'tools/list', params: {} },
+      });
+      assert.equal(badAudRes.status, 401);
+
+      // 9c. Resigned employee (EMP011 韩叙) Fail-Closed revoked immediately (403 / -32003)
+      const resignedToken = makeJwt({ sub: 'u_hanxu', preferred_username: 'hanxu', email: 'hanxu@xinghe-demo.local' });
+      const resignedRes = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+        method: 'POST',
+        token: resignedToken,
+        body: { jsonrpc: '2.0', id: 94, method: 'tools/list', params: {} },
+      });
+      assert.equal(resignedRes.status, 403);
+      assert.equal(resignedRes.json.error.code, -32003);
+      assert.ok(resignedRes.json.error.message.includes('离职'));
+
+      // 9d. Ghost user not in HR roster -> Fail-Closed (403 / -32003)
+      const ghostToken = makeJwt({ sub: 'u_ghost', preferred_username: 'ghost_intruder' });
+      const ghostRes = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+        method: 'POST',
+        token: ghostToken,
+        body: { jsonrpc: '2.0', id: 95, method: 'tools/list', params: {} },
+      });
+      assert.equal(ghostRes.status, 403);
+      assert.equal(ghostRes.json.error.code, -32003);
+
+      // 9e. Active regular employee (EMP002 林致远): 7 tools only + Zero-IDOR forced identity binding
+      const activeEmpToken = makeJwt({ sub: 'u_emp2', preferred_username: 'employee', email: 'employee@xinghe-demo.local' });
+      const empJwtList = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+        method: 'POST',
+        token: activeEmpToken,
+        body: { jsonrpc: '2.0', id: 96, method: 'tools/list', params: {} },
+      });
+      assert.equal(empJwtList.status, 200);
+      assert.equal(empJwtList.json.result.tools.length, 7);
+
+      const empJwtKbs = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+        method: 'POST',
+        token: activeEmpToken,
+        body: { jsonrpc: '2.0', id: 97, method: 'tools/call', params: { name: 'hr_list_knowledge_bases', arguments: {} } },
+      });
+      assert.equal(empJwtKbs.json.result.structuredContent.caller.emp_no, 'EMP002');
+      assert.equal(empJwtKbs.json.result.structuredContent.caller.full_name, '林致远');
+      assert.equal(empJwtKbs.json.result.structuredContent.items.some((k) => k.audience === 'hr_only'), false);
+
+      // Spoofing target_emp_no='EMP001' & requester_name='假冒陈默' MUST be overridden to EMP002 / 林致远!
+      const idorPropose = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+        method: 'POST',
+        token: activeEmpToken,
+        body: {
+          jsonrpc: '2.0',
+          id: 98,
+          method: 'tools/call',
+          params: {
+            name: 'hr_propose_change',
+            arguments: {
+              request_type: 'employment_cert',
+              target_emp_no: 'EMP001',
+              requester_name: '假冒陈默',
+              reason: 'ee_jwt 防越权验证',
+              payload: { purpose: '签证材料' },
+            },
+          },
+        },
+      });
+      assert.equal(idorPropose.status, 200);
+      const eeReqId = idorPropose.json.result.structuredContent.request_id;
+      createdReqIds.push(eeReqId);
+      assert.equal(idorPropose.json.result.structuredContent.target_emp_no, 'EMP002');
+      assert.equal(idorPropose.json.result.structuredContent.requester_name, '林致远');
+
+      const idorChecklist = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+        method: 'POST',
+        token: activeEmpToken,
+        body: {
+          jsonrpc: '2.0',
+          id: 99,
+          method: 'tools/call',
+          params: { name: 'hr_onboarding_checklist', arguments: { action: 'get', actor_id: 'EMP001' } },
+        },
+      });
+      assert.equal(idorChecklist.json.result.structuredContent.actor_id, 'EMP002');
+
+      // 9f. HR Director ee_jwt (EMP031 林舒): all 13 tools + verified reviewer_name in approval & audit log
+      const hrDirToken = makeJwt({ sub: 'u_hrdir', preferred_username: 'hr_admin', email: 'hr_admin@xinghe-demo.local' });
+      const hrDirList = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+        method: 'POST',
+        token: hrDirToken,
+        body: { jsonrpc: '2.0', id: 100, method: 'tools/list', params: {} },
+      });
+      assert.equal(hrDirList.json.result.tools.length, 13);
+
+      const hrDirReview = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+        method: 'POST',
+        token: hrDirToken,
+        body: {
+          jsonrpc: '2.0',
+          id: 101,
+          method: 'tools/call',
+          params: {
+            name: 'hr_review_approval',
+            arguments: {
+              request_id: eeReqId,
+              decision: 'approve',
+              review_note: 'ee_jwt 实名审批通过',
+              reviewer_name: '伪造审批人',
+            },
+          },
+        },
+      });
+      assert.equal(hrDirReview.status, 200);
+      assert.equal(hrDirReview.json.result.structuredContent.reviewer_name, '林舒');
+      const { rows: audRows } = await pool.query(
+        `SELECT actor_name FROM public.hr_audit_logs WHERE target_id=$1 AND action='approval.approve.employment_cert' LIMIT 1`,
+        [eeReqId],
+      );
+      assert.equal(audRows[0]?.actor_name, '林舒');
+    } finally {
+      await jwks.close();
+    }
   } finally {
     // Cleanup temporary test rows so demo DB stays spotless
+    await pool.query(`DELETE FROM public.hr_runtime_settings WHERE key = 'neigong_ee_jwt'`);
     await pool.query(`DELETE FROM hr_biz.employees WHERE emp_no = 'EMP999'`);
     if (createdReqIds.length) {
       await pool.query(`DELETE FROM public.hr_change_requests WHERE id = ANY($1::text[])`, [createdReqIds]);
