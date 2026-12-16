@@ -1,0 +1,5 @@
+# 内功台 HR 服务台（纯 MCP 驱动自适应插件：全员自动呈现新人答疑与制度办事，HR 部门自动解锁驾驶舱、花名册与审批台）
+- insert:
+    - id: ent-hr-app
+      name: '@dsh-neigong/hr-app'
+      config: {}

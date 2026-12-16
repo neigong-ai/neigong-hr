@@ -2,13 +2,13 @@
 
 # NeiGong-HR
 
-**Standalone Open-Source AI HR Operating System**
+**Standalone Open-Source AI HR Operating System + Native Adaptive NeiGong Desktop App (`@dsh-neigong/hr-app`)**
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-059669.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A522-0f172a.svg)](https://nodejs.org)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4f46e5.svg)](https://www.postgresql.org)
-[![Protocol](https://img.shields.io/badge/MCP-Streamable%20HTTP-059669.svg)](#5-dual-scope-hr-mcp-server)
-[![Engine](https://img.shields.io/badge/Engine-NeiGong--Data%20%2B%20DSH-0f172a.svg)](https://github.com/neigong-ai/neigong-data)
+[![Protocol](https://img.shields.io/badge/MCP-13%20Tools%20Dual--Scope-059669.svg)](#3-dual-scope-hr-mcp-server-13-tools)
+[![NeiGong App](https://img.shields.io/badge/NeiGong%20App-@dsh--neigong%2Fhr--app-0f172a.svg)](./neigong-app/README.md)
 
 [简体中文](./README.md) | English
 
@@ -16,105 +16,81 @@
 
 ---
 
-## 1. Overview
+## 1. Two-Layer Decoupled Architecture
 
-**NeiGong-HR** is a standalone, production-grade open-source AI operating system built specifically for Human Resources teams. Powered by the [NeiGong-Data](https://github.com/neigong-ai/neigong-data) engine and DeepSeek DSH (MIT), it unifies HR analytics, policy knowledge retrieval, privacy-masked roster management, Human-in-the-Loop (HITL) change approvals, an isolated Employee Self-Service Portal, and a dual-scope Streamable HTTP MCP Server.
+**NeiGong-HR** separates backend HR governance from employee-facing desktop UX cleanly — **zero iframe embedding, zero hardcoded URLs, zero client-side secrets**:
 
-### Key Capabilities
-- **Executive HR Cockpit**: Live SQL KPIs (active headcount, budget utilization, attendance rate, average tenure, pending approvals), ECharts department/level/performance visualizations, and automated risk alerts (probation due, contract renewals, budget anomalies).
-- **Hybrid HR Assistant**: Automatically routes HR questions across Read-Only NL2SQL (`hr_biz.*`), multi-format Policy RAG (with page-level citations), or parallel hybrid synthesis.
-- **Privacy-Masked Roster & Batch Import**: Automatic masking for phone numbers, government IDs, and salary bands across REST APIs, roster views, SQL queries, and MCP responses, plus CSV/Excel upsert import.
-- **Human-in-the-Loop (HITL) Approval Desk**: AI assistants, MCP callers, and employees can **never** mutate HR records directly. Every probation confirmation, department transfer, salary adjustment, or certificate request enters a `pending` queue with Before/After snapshots; only HR managers can approve transactional execution with immutable audit logs.
-- **Multi-Knowledge-Base Governance**: Split HR documents into topic-scoped knowledge bases (`New-Hire Onboarding & FAQ`, `Attendance & Admin`, `Compensation & Promotion`, `HR Internal SOP`) with strict `all_employees` vs `hr_only` visibility boundaries enforced across Portal Q&A and MCP.
-- **Role-Isolated Employee Self-Service Portal & New-Hire Onboarding Hub (`/portal`)**: Dedicated interactive 6-step New-Hire Onboarding Checklist (persisted in PostgreSQL), 8 high-frequency FAQ cards, cited multi-KB policy Q&A (zero access to `hr_only` KBs or roster data), and self-service certificate/leave requests.
-- **Hybrid Decoupled Engine**: Runs standalone out-of-the-box with the bundled `neigong-data` engine, or delegates queries to an external remote `NeiGong-Data` deployment via Streamable HTTP MCP (`NEIGONG_DATA_URL` + `NEIGONG_DATA_API_KEY`).
-- **Dual-Scope HR MCP Server (`POST /api/hr/mcp/v1`)**: Exposes separate HR-Admin and All-Employee MCP tokens for **NeiGong Desktop**, **Octop**, **Cursor**, or custom enterprise agents.
+1. **Standalone HR Governance Server (`:8095`)**: Owns the `hr_biz.*` PostgreSQL schema, CSV/Excel roster import, PII column masking (`phone`, `id_card`, `base_salary`), **multi-knowledge-base governance** (`all_employees` vs `hr_only` visibility isolation), transactional Human-in-the-Loop (HITL) approvals + immutable audit logs, hybrid embedded/remote [NeiGong-Data](https://github.com/neigong-ai/neigong-data) runtime, and a **13-tool Dual-Scope Streamable HTTP MCP Server** (`POST /api/hr/mcp/v1`).
+2. **Native Adaptive NeiGong App Plugin (`@dsh-neigong/hr-app` in [`neigong-app/`](./neigong-app/README.md))**: A standard `npm pack` DSH plugin that auto-discovers authorized `NeiGong-HR` MCP tools from `ctx.tools` and **automatically adapts its UI to the user's permissions**:
+   - **Employees & New Hires** (All-Employee MCP token): Renders the interactive 6-step New-Hire Onboarding Checklist, 8 FAQ cards, multi-KB policy Q&A (strictly 3 public KBs), self-service certificate/leave requests, and `/hr` slash command.
+   - **HR Directors & HRBPs** (HR Admin MCP token): Unlocks the Executive Cockpit (KPIs + SVG department budget chart + risk alerts), masked roster search, HITL approval review desk, and all 4 KBs (including HR-internal SOPs).
 
 ---
 
 ## 2. Live Screenshots
 
-> All screenshots are captured from a running instance seeded with 100% fictionalized clean-room demo data.
+> Captured from live runs seeded with 100% fictionalized clean-room enterprise demo data.
 
-| Executive HR Cockpit | Hybrid HR Assistant (SQL + Policy Citations) |
+### Native NeiGong App (`@dsh-neigong/hr-app`) — Dual-Role Adaptive UI
+
+| Employee & New-Hire Adaptive Mode (7 Safe MCP Tools) | HR Admin Adaptive Mode (All 13 MCP Tools) |
 | :---: | :---: |
-| ![HR Cockpit](./docs/screenshots/hr-cockpit.png) | ![HR Assistant](./docs/screenshots/hr-assistant.png) |
+| ![NeiGong HR App - Employee](./docs/screenshots/neigong-hr-app-employee.png) | ![NeiGong HR App - HR Admin](./docs/screenshots/neigong-hr-app-admin.png) |
 
-| Human-in-the-Loop Approval Desk | Isolated Employee Self-Service Portal |
+### Standalone HR Governance Studio (`:8095`)
+
+| Multi-KB Audience Isolation (`all_employees` vs `hr_only`) | Executive HR Cockpit |
+| :---: | :---: |
+| ![Multi-KB Governance](./docs/screenshots/hr-policies.png) | ![HR Cockpit](./docs/screenshots/hr-cockpit.png) |
+
+| Human-in-the-Loop Approval Desk | Standalone Employee Portal (`/portal`) |
 | :---: | :---: |
 | ![HR Approvals](./docs/screenshots/hr-approvals.png) | ![Employee Portal](./docs/screenshots/hr-portal.png) |
 
 ---
 
-## 3. Quick Start
+## 3. Dual-Scope HR MCP Server (13 Tools)
 
-### Option A: Docker Compose (Recommended)
+Endpoint: `POST /api/hr/mcp/v1` (Streamable HTTP JSON-RPC 2.0, `protocolVersion: 2025-03-26`).
+
+- **All-Employee & Onboarding MCP (`ngk_hr_employee_2026` — 7 Tools)**:
+  - `hr_list_knowledge_bases` (returns ONLY `all_employees` KBs — hides `kb_hr_internal_sop`)
+  - `hr_onboarding_checklist` (get/update 6-step new-hire checklist + 8 FAQs)
+  - `hr_onboarding_qa` (locked strictly to `kb_hr_onboarding` with page citations)
+  - `hr_ask_policy` & `hr_search_policies` (scoped strictly to public KBs; querying `kb_hr_internal_sop` returns `-32003`)
+  - `hr_propose_change` (restricted strictly to `employment_cert` & `leave_request` -> `pending` queue; HR writes return `-32003`)
+  - `hr_list_my_requests` (self-service request status tracking)
+- **HR Admin MCP (`ngk_hr_admin_2026` — All 13 Tools)**:
+  - Adds `hr_cockpit_summary`, `hr_ask_hybrid`, `hr_ask_data`, `hr_list_roster` (PII-masked), `hr_list_pending_approvals`, and `hr_review_approval` (transactional HITL approve/reject + immutable audit log), plus access to `kb_hr_internal_sop`.
+
+---
+
+## 4. Quick Start
 
 ```bash
+# Option A: Docker Compose
 git clone https://github.com/neigong-ai/neigong-hr.git
 cd neigong-hr
 docker compose up --build
-```
 
-Open **http://127.0.0.1:8095**.
-
-### Option B: From Source (Node.js ≥ 22 + PostgreSQL 16)
-
-```bash
-git clone https://github.com/neigong-ai/neigong-data.git
-git clone https://github.com/neigong-ai/neigong-hr.git
-
-cd neigong-hr
-npm install
-cd webui && npm install && npx vite build && cd ..
-
-export NEIGONG_HR_DATABASE_URL="postgres://neigong@127.0.0.1:55439/neigong_hr"
-npm run start:local
+# Option B: Pack native NeiGong Desktop plugin (@dsh-neigong/hr-app)
+cd neigong-app && npm test && npm pack
 ```
 
 ### Demo Accounts
 
 | Role | Username | Password | Scope |
 | :--- | :--- | :--- | :--- |
-| **HR Director (Admin)** | `hr_admin` | `HrAdmin@NeiGong2026!` | Full HR Studio, approvals, models, remote engine bridge, audit logs |
-| **Senior HRBP** | `hrbp` | `Hrbp@NeiGong2026!` | Cockpit, masked roster, policy KB, assistant, approvals |
-| **Employee (Isolated)** | `employee` | `Employee@NeiGong2026!` | Strictly confined to `/portal` (`403` on all HR management APIs) |
+| **HR Director** | `hr_admin` | `HrAdmin@NeiGong2026!` | Full HR Studio, 4 KBs, approvals, audit logs |
+| **Senior HRBP** | `hrbp` | `Hrbp@NeiGong2026!` | Cockpit, masked roster, KBs, assistant, approvals |
+| **Employee** | `employee` | `Employee@NeiGong2026!` | Confined to `/portal` (3 public KBs + onboarding; `403` on HR APIs) |
 
 ---
 
-## 4. Dual-Scope HR MCP Server
-
-Endpoint: `POST /api/hr/mcp/v1` (Streamable HTTP JSON-RPC 2.0, `protocolVersion: 2025-03-26`).
-
-- **HR Admin MCP (`ngk_hr_admin_2026`)**: `hr_ask_hybrid`, `hr_ask_data`, `hr_cockpit_summary`, `hr_list_pending_approvals`, `hr_ask_policy`, `hr_search_policies`, `hr_propose_change`.
-- **All-Employee Policy & Onboarding MCP (`ngk_hr_employee_2026`)**: `hr_onboarding_qa`, `hr_ask_policy`, `hr_search_policies`, `hr_propose_change` (self-service certificates & leave only; data/cockpit/salary/HR-internal KB calls return JSON-RPC `-32003`).
-
-```json
-{
-  "mcpServers": {
-    "neigong-hr": {
-      "transport": "streamable-http",
-      "url": "http://127.0.0.1:8095/api/hr/mcp/v1",
-      "headers": {
-        "Authorization": "Bearer ngk_hr_admin_2026"
-      }
-    }
-  }
-}
-```
-
----
-
-## 5. Automated Testing
+## 5. Testing & License
 
 ```bash
-npm test
+npm test && (cd neigong-app && npm test)
 ```
 
-Verifies 3-role isolation, PII masking, CSV/JSON roster import, transactional HITL approval execution + audit logging, hybrid SQL+Policy assistant routing, and dual-scope HR MCP `-32003` enforcement.
-
----
-
-## 6. License
-
-Clean-room open-source software licensed under the **[Apache-2.0 License](./LICENSE)**. Part of the [neigong-ai](https://github.com/neigong-ai) ecosystem.
+100% clean-room open-source software licensed under **[Apache-2.0](./LICENSE)** within the **[neigong-ai](https://github.com/neigong-ai)** ecosystem ([dsh-neigong](https://github.com/neigong-ai/dsh-neigong) · [neigong-data](https://github.com/neigong-ai/neigong-data) · [neigong-hr](https://github.com/neigong-ai/neigong-hr)).

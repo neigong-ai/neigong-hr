@@ -263,6 +263,27 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
     assert.ok(adminTools.includes('hr_cockpit_summary'));
     assert.ok(adminTools.includes('hr_ask_hybrid'));
     assert.ok(adminTools.includes('hr_propose_change'));
+    assert.ok(adminTools.includes('hr_list_knowledge_bases'));
+    assert.ok(adminTools.includes('hr_list_roster'));
+    assert.ok(adminTools.includes('hr_review_approval'));
+    assert.equal(adminTools.length, 13, 'HR Admin MCP must expose all 13 HR tools');
+
+    const mcpAdminKbs = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+      method: 'POST',
+      token: 'ngk_hr_admin_2026',
+      body: { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'hr_list_knowledge_bases', arguments: {} } },
+    });
+    assert.equal(mcpAdminKbs.status, 200);
+    assert.ok(mcpAdminKbs.json.result.structuredContent.items.some((k) => k.audience === 'hr_only'));
+
+    const mcpAdminRoster = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+      method: 'POST',
+      token: 'ngk_hr_admin_2026',
+      body: { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'hr_list_roster', arguments: { status: '试用期' } } },
+    });
+    assert.equal(mcpAdminRoster.status, 200);
+    assert.ok(mcpAdminRoster.json.result.structuredContent.items.length >= 1);
+    assert.ok(mcpAdminRoster.json.result.structuredContent.items[0].phone_masked.includes('****'));
 
     const mcpAdminCockpit = await apiJson(baseUrl, '/api/hr/mcp/v1', {
       method: 'POST',
@@ -280,7 +301,38 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
     });
     assert.equal(mcpEmpList.status, 200);
     const empTools = mcpEmpList.json.result.tools.map((t) => t.name);
-    assert.deepEqual(empTools.sort(), ['hr_ask_policy', 'hr_onboarding_qa', 'hr_propose_change', 'hr_search_policies']);
+    assert.deepEqual(empTools.sort(), [
+      'hr_ask_policy',
+      'hr_list_knowledge_bases',
+      'hr_list_my_requests',
+      'hr_onboarding_checklist',
+      'hr_onboarding_qa',
+      'hr_propose_change',
+      'hr_search_policies',
+    ]);
+
+    const mcpEmpKbs = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+      method: 'POST',
+      token: 'ngk_hr_employee_2026',
+      body: { jsonrpc: '2.0', id: 30, method: 'tools/call', params: { name: 'hr_list_knowledge_bases', arguments: {} } },
+    });
+    assert.equal(mcpEmpKbs.status, 200);
+    assert.equal(mcpEmpKbs.json.result.structuredContent.items.some((k) => k.audience === 'hr_only'), false);
+
+    const mcpEmpChecklist = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+      method: 'POST',
+      token: 'ngk_hr_employee_2026',
+      body: { jsonrpc: '2.0', id: 301, method: 'tools/call', params: { name: 'hr_onboarding_checklist', arguments: { action: 'get', actor_id: 'employee_mcp_test' } } },
+    });
+    assert.equal(mcpEmpChecklist.status, 200);
+    assert.ok(mcpEmpChecklist.json.result.structuredContent.checklist.length >= 6);
+
+    const mcpEmpRosterBlocked = await apiJson(baseUrl, '/api/hr/mcp/v1', {
+      method: 'POST',
+      token: 'ngk_hr_employee_2026',
+      body: { jsonrpc: '2.0', id: 302, method: 'tools/call', params: { name: 'hr_list_roster', arguments: {} } },
+    });
+    assert.equal(mcpEmpRosterBlocked.json.error.code, -32003);
 
     const mcpOnboarding = await apiJson(baseUrl, '/api/hr/mcp/v1', {
       method: 'POST',

@@ -594,6 +594,168 @@ async function createPendingChangeRequest(pool, {
   return rows[0];
 }
 
+async function executeApprovalDecision(pool, {
+  projectId,
+  requestId,
+  decision,
+  reviewerId,
+  reviewerName,
+  reviewerRole,
+  reviewNote,
+}) {
+  if (decision === 'reject') {
+    const note = String(reviewNote || '不符合当前制度条件，予以驳回').trim();
+    const { rows } = await pool.query(
+      `UPDATE public.hr_change_requests
+       SET status='rejected', reviewer_id=$3, reviewer_name=$4, review_note=$5, reviewed_at=now()
+       WHERE id=$1 AND project_id=$2 AND status='pending'
+       RETURNING *`,
+      [requestId, projectId, reviewerId || '', reviewerName || 'HR 审批人', note],
+    );
+    if (!rows.length) {
+      throw Object.assign(new Error('未找到待审批的变更单'), { status: 404 });
+    }
+    await writeAuditLog(pool, {
+      projectId,
+      actorId: reviewerId,
+      actorName: reviewerName,
+      actorRole: reviewerRole,
+      action: 'approval.reject',
+      targetType: 'hr_change_request',
+      targetId: requestId,
+      summary: `驳回变更单「${rows[0].title}」：${note}`,
+      detail: { review_note: note },
+    });
+    return {
+      record: { ...rows[0], request_type_label: REQUEST_TYPE_META[rows[0].request_type]?.label || rows[0].request_type },
+      message: '已驳回该变更申请',
+    };
+  }
+
+  const note = String(reviewNote || '已核对前后快照，同意执行').trim();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query(
+      `SELECT * FROM public.hr_change_requests WHERE id=$1 AND project_id=$2 FOR UPDATE`,
+      [requestId, projectId],
+    );
+    const item = rows[0];
+    if (!item) {
+      await client.query('ROLLBACK');
+      throw Object.assign(new Error('审批单不存在'), { status: 404 });
+    }
+    if (item.status !== 'pending') {
+      await client.query('ROLLBACK');
+      throw Object.assign(new Error(`该审批单当前状态为 ${item.status}，无法重复审批`), { status: 409 });
+    }
+
+    const payload = item.payload_json || {};
+    let executedSummary = '';
+
+    if (item.request_type === 'confirm_probation') {
+      if (!item.target_emp_no) throw Object.assign(new Error('缺少目标员工工号'), { status: 422 });
+      const newLevel = payload.new_level ? String(payload.new_level).trim() : null;
+      const newSalary = payload.new_salary ? Number(payload.new_salary) : null;
+      await client.query(
+        `UPDATE hr_biz.employees
+         SET status = '在职',
+             job_level = COALESCE($2, job_level),
+             base_salary = COALESCE($3, base_salary),
+             updated_at = now()
+         WHERE emp_no = $1`,
+        [item.target_emp_no, newLevel, Number.isFinite(newSalary) && newSalary > 0 ? newSalary : null],
+      );
+      executedSummary = `已将员工 ${item.target_emp_name}（${item.target_emp_no}）状态从「试用期」正式更新为「在职」${newLevel ? `，职级调整为 ${newLevel}` : ''}`;
+    } else if (item.request_type === 'transfer') {
+      const newDeptCode = String(payload.new_dept_code || '').trim();
+      if (!item.target_emp_no || !newDeptCode) throw Object.assign(new Error('调岗申请缺少员工工号或目标部门编码'), { status: 422 });
+      const { rows: deptRows } = await client.query(`SELECT dept_name FROM hr_biz.departments WHERE dept_code=$1`, [newDeptCode]);
+      if (!deptRows.length) throw Object.assign(new Error(`目标部门 ${newDeptCode} 不存在`), { status: 422 });
+      await client.query(
+        `UPDATE hr_biz.employees
+         SET dept_code = $2,
+             job_title = COALESCE(NULLIF($3, ''), job_title),
+             manager_name = COALESCE(NULLIF($4, ''), manager_name),
+             updated_at = now()
+         WHERE emp_no = $1`,
+        [item.target_emp_no, newDeptCode, String(payload.new_job_title || ''), String(payload.new_manager_name || '')],
+      );
+      executedSummary = `已将员工 ${item.target_emp_name}（${item.target_emp_no}）调入「${deptRows[0].dept_name}」${payload.new_job_title ? `，新岗位：${payload.new_job_title}` : ''}`;
+    } else if (item.request_type === 'salary_adjust') {
+      const newSalary = Number(payload.new_salary || 0);
+      if (!item.target_emp_no || !Number.isFinite(newSalary) || newSalary <= 0) {
+        throw Object.assign(new Error('调薪申请缺少有效的新月薪数额'), { status: 422 });
+      }
+      const newLevel = payload.new_level ? String(payload.new_level).trim() : null;
+      await client.query(
+        `UPDATE hr_biz.employees
+         SET base_salary = $2,
+             job_level = COALESCE($3, job_level),
+             updated_at = now()
+         WHERE emp_no = $1`,
+        [item.target_emp_no, newSalary, newLevel],
+      );
+      executedSummary = `已更新员工 ${item.target_emp_name}（${item.target_emp_no}）薪酬档案（新薪资区间 ${maskSalaryBand(newSalary)}）${newLevel ? `，职级 ${newLevel}` : ''}`;
+    } else if (item.request_type === 'offboard') {
+      if (!item.target_emp_no) throw Object.assign(new Error('缺少目标员工工号'), { status: 422 });
+      await client.query(`UPDATE hr_biz.employees SET status='离职', updated_at=now() WHERE emp_no=$1`, [item.target_emp_no]);
+      executedSummary = `已完成员工 ${item.target_emp_name}（${item.target_emp_no}）离职状态归档`;
+    } else if (item.request_type === 'employment_cert') {
+      const certNo = `CERT-${new Date().getFullYear()}-${randomUUID().slice(0, 6).toUpperCase()}`;
+      executedSummary = `已签发电子证明编号 ${certNo}（用途：${payload.purpose || '常规在职证明'}）`;
+    } else if (item.request_type === 'leave_request') {
+      const days = Number(payload.days || 1);
+      if (item.target_emp_no) {
+        await client.query(
+          `UPDATE hr_biz.attendance_monthly
+           SET leave_days = leave_days + $2
+           WHERE id = (SELECT id FROM hr_biz.attendance_monthly WHERE emp_no=$1 ORDER BY stat_month DESC LIMIT 1)`,
+          [item.target_emp_no, Number.isFinite(days) ? days : 1],
+        );
+      }
+      executedSummary = `已批准 ${item.target_emp_name} 的${payload.leave_type || '年假'}申请（共 ${days} 天），并同步更新考勤记录`;
+    }
+
+    const { rows: updatedRows } = await client.query(
+      `UPDATE public.hr_change_requests
+       SET status='approved', reviewer_id=$2, reviewer_name=$3, review_note=$4, executed_summary=$5, reviewed_at=now()
+       WHERE id=$1
+       RETURNING *`,
+      [requestId, reviewerId || '', reviewerName || 'HR 审批人', note, executedSummary],
+    );
+
+    await client.query(
+      `INSERT INTO public.hr_audit_logs
+       (id, project_id, actor_id, actor_name, actor_role, action, target_type, target_id, summary, detail_json)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)`,
+      [
+        `haud_${randomUUID().replace(/-/g, '').slice(0, 14)}`,
+        projectId,
+        reviewerId || '',
+        reviewerName || 'HR 审批人',
+        reviewerRole || 'hr_admin',
+        `approval.approve.${item.request_type}`,
+        'hr_change_request',
+        item.id,
+        executedSummary,
+        JSON.stringify({ review_note: note, target_emp_no: item.target_emp_no, payload }),
+      ],
+    );
+
+    await client.query('COMMIT');
+    return {
+      record: { ...updatedRows[0], request_type_label: REQUEST_TYPE_META[item.request_type]?.label || item.request_type },
+      message: executedSummary,
+    };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 export function createHrDomainPlugin({ pool }) {
   return {
     name: 'neigong-hr-domain',
@@ -900,158 +1062,32 @@ export function createHrDomainPlugin({ pool }) {
         const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
         assertHrManager(hrCtx);
         const body = await readJsonBody(req);
-        const reviewNote = String(body.review_note || '已核对前后快照，同意执行').trim();
-
-        const client = await pool.connect();
-        try {
-          await client.query('BEGIN');
-          const { rows } = await client.query(
-            `SELECT * FROM public.hr_change_requests WHERE id=$1 AND project_id=$2 FOR UPDATE`,
-            [params.id, hrCtx.projectId],
-          );
-          const item = rows[0];
-          if (!item) {
-            await client.query('ROLLBACK');
-            return fail(res, 404, '审批单不存在');
-          }
-          if (item.status !== 'pending') {
-            await client.query('ROLLBACK');
-            return fail(res, 409, `该审批单当前状态为 ${item.status}，无法重复审批`);
-          }
-
-          const payload = item.payload_json || {};
-          let executedSummary = '';
-
-          if (item.request_type === 'confirm_probation') {
-            if (!item.target_emp_no) throw Object.assign(new Error('缺少目标员工工号'), { status: 422 });
-            const newLevel = payload.new_level ? String(payload.new_level).trim() : null;
-            const newSalary = payload.new_salary ? Number(payload.new_salary) : null;
-            await client.query(
-              `UPDATE hr_biz.employees
-               SET status = '在职',
-                   job_level = COALESCE($2, job_level),
-                   base_salary = COALESCE($3, base_salary),
-                   updated_at = now()
-               WHERE emp_no = $1`,
-              [item.target_emp_no, newLevel, Number.isFinite(newSalary) && newSalary > 0 ? newSalary : null],
-            );
-            executedSummary = `已将员工 ${item.target_emp_name}（${item.target_emp_no}）状态从「试用期」正式更新为「在职」${newLevel ? `，职级调整为 ${newLevel}` : ''}`;
-          } else if (item.request_type === 'transfer') {
-            const newDeptCode = String(payload.new_dept_code || '').trim();
-            if (!item.target_emp_no || !newDeptCode) throw Object.assign(new Error('调岗申请缺少员工工号或目标部门编码'), { status: 422 });
-            const { rows: deptRows } = await client.query(`SELECT dept_name FROM hr_biz.departments WHERE dept_code=$1`, [newDeptCode]);
-            if (!deptRows.length) throw Object.assign(new Error(`目标部门 ${newDeptCode} 不存在`), { status: 422 });
-            await client.query(
-              `UPDATE hr_biz.employees
-               SET dept_code = $2,
-                   job_title = COALESCE(NULLIF($3, ''), job_title),
-                   manager_name = COALESCE(NULLIF($4, ''), manager_name),
-                   updated_at = now()
-               WHERE emp_no = $1`,
-              [item.target_emp_no, newDeptCode, String(payload.new_job_title || ''), String(payload.new_manager_name || '')],
-            );
-            executedSummary = `已将员工 ${item.target_emp_name}（${item.target_emp_no}）调入「${deptRows[0].dept_name}」${payload.new_job_title ? `，新岗位：${payload.new_job_title}` : ''}`;
-          } else if (item.request_type === 'salary_adjust') {
-            const newSalary = Number(payload.new_salary || 0);
-            if (!item.target_emp_no || !Number.isFinite(newSalary) || newSalary <= 0) {
-              throw Object.assign(new Error('调薪申请缺少有效的新月薪数额'), { status: 422 });
-            }
-            const newLevel = payload.new_level ? String(payload.new_level).trim() : null;
-            await client.query(
-              `UPDATE hr_biz.employees
-               SET base_salary = $2,
-                   job_level = COALESCE($3, job_level),
-                   updated_at = now()
-               WHERE emp_no = $1`,
-              [item.target_emp_no, newSalary, newLevel],
-            );
-            executedSummary = `已更新员工 ${item.target_emp_name}（${item.target_emp_no}）薪酬档案（新薪资区间 ${maskSalaryBand(newSalary)}）${newLevel ? `，职级 ${newLevel}` : ''}`;
-          } else if (item.request_type === 'offboard') {
-            if (!item.target_emp_no) throw Object.assign(new Error('缺少目标员工工号'), { status: 422 });
-            await client.query(`UPDATE hr_biz.employees SET status='离职', updated_at=now() WHERE emp_no=$1`, [item.target_emp_no]);
-            executedSummary = `已完成员工 ${item.target_emp_name}（${item.target_emp_no}）离职状态归档`;
-          } else if (item.request_type === 'employment_cert') {
-            const certNo = `CERT-${new Date().getFullYear()}-${randomUUID().slice(0, 6).toUpperCase()}`;
-            executedSummary = `已签发电子证明编号 ${certNo}（用途：${payload.purpose || '常规在职证明'}）`;
-          } else if (item.request_type === 'leave_request') {
-            const days = Number(payload.days || 1);
-            if (item.target_emp_no) {
-              await client.query(
-                `UPDATE hr_biz.attendance_monthly
-                 SET leave_days = leave_days + $2
-                 WHERE id = (SELECT id FROM hr_biz.attendance_monthly WHERE emp_no=$1 ORDER BY stat_month DESC LIMIT 1)`,
-                [item.target_emp_no, Number.isFinite(days) ? days : 1],
-              );
-            }
-            executedSummary = `已批准 ${item.target_emp_name} 的${payload.leave_type || '年假'}申请（共 ${days} 天），并同步更新考勤记录`;
-          }
-
-          const { rows: updatedRows } = await client.query(
-            `UPDATE public.hr_change_requests
-             SET status='approved', reviewer_id=$2, reviewer_name=$3, review_note=$4, executed_summary=$5, reviewed_at=now()
-             WHERE id=$1
-             RETURNING *`,
-            [params.id, hrCtx.userId, hrCtx.user.full_name || hrCtx.username, reviewNote, executedSummary],
-          );
-
-          await client.query(
-            `INSERT INTO public.hr_audit_logs
-             (id, project_id, actor_id, actor_name, actor_role, action, target_type, target_id, summary, detail_json)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)`,
-            [
-              `haud_${randomUUID().replace(/-/g, '').slice(0, 14)}`,
-              hrCtx.projectId,
-              hrCtx.userId,
-              hrCtx.user.full_name || hrCtx.username,
-              hrCtx.hrRole,
-              `approval.approve.${item.request_type}`,
-              'hr_change_request',
-              item.id,
-              executedSummary,
-              JSON.stringify({ review_note: reviewNote, target_emp_no: item.target_emp_no, payload }),
-            ],
-          );
-
-          await client.query('COMMIT');
-          return ok(res, {
-            ...updatedRows[0],
-            request_type_label: REQUEST_TYPE_META[item.request_type]?.label || item.request_type,
-          }, executedSummary);
-        } catch (err) {
-          await client.query('ROLLBACK');
-          throw err;
-        } finally {
-          client.release();
-        }
+        const result = await executeApprovalDecision(pool, {
+          projectId: hrCtx.projectId,
+          requestId: params.id,
+          decision: 'approve',
+          reviewerId: hrCtx.userId,
+          reviewerName: hrCtx.user.full_name || hrCtx.username,
+          reviewerRole: hrCtx.hrRole,
+          reviewNote: body.review_note,
+        });
+        return ok(res, result.record, result.message);
       });
 
       reg('POST', '/api/hr/approvals/:id/reject', async (req, res, params, url) => {
         const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
         assertHrManager(hrCtx);
         const body = await readJsonBody(req);
-        const reviewNote = String(body.review_note || '不符合当前制度条件，予以驳回').trim();
-
-        const { rows } = await pool.query(
-          `UPDATE public.hr_change_requests
-           SET status='rejected', reviewer_id=$3, reviewer_name=$4, review_note=$5, reviewed_at=now()
-           WHERE id=$1 AND project_id=$2 AND status='pending'
-           RETURNING *`,
-          [params.id, hrCtx.projectId, hrCtx.userId, hrCtx.user.full_name || hrCtx.username, reviewNote],
-        );
-        if (!rows.length) return fail(res, 404, '未找到待审批的变更单');
-
-        await writeAuditLog(pool, {
+        const result = await executeApprovalDecision(pool, {
           projectId: hrCtx.projectId,
-          actorId: hrCtx.userId,
-          actorName: hrCtx.user.full_name || hrCtx.username,
-          actorRole: hrCtx.hrRole,
-          action: 'approval.reject',
-          targetType: 'hr_change_request',
-          targetId: params.id,
-          summary: `驳回变更单「${rows[0].title}」：${reviewNote}`,
-          detail: { review_note: reviewNote },
+          requestId: params.id,
+          decision: 'reject',
+          reviewerId: hrCtx.userId,
+          reviewerName: hrCtx.user.full_name || hrCtx.username,
+          reviewerRole: hrCtx.hrRole,
+          reviewNote: body.review_note,
         });
-        return ok(res, rows[0], '已驳回该变更申请');
+        return ok(res, result.record, result.message);
       });
 
       reg('GET', '/api/hr/audit-logs', async (req, res, _params, url) => {
@@ -1368,10 +1404,76 @@ export function createHrDomainPlugin({ pool }) {
           inputSchema: { type: 'object', properties: {} },
         },
         {
+          name: 'hr_list_roster',
+          requiredScope: 'ask_data',
+          description: '查询脱敏员工花名册（支持按关键词、部门编码、在岗状态筛选），自动对手机号、证件号与基本月薪执行脱敏掩码。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              q: { type: 'string', description: '姓名、工号、岗位或城市关键词' },
+              dept_code: { type: 'string', description: '部门编码（ENG/PROD/OPS/GROWTH/FIN/HR）' },
+              status: { type: 'string', description: '在岗状态（在职/试用期/离职）' },
+              limit: { type: 'number', description: '返回条数上限（默认 50）' },
+            },
+          },
+        },
+        {
           name: 'hr_list_pending_approvals',
           requiredScope: 'ask_data',
-          description: '查询 HR 变更审批台中等待人工复核的变更单列表。',
+          description: '查询 HR 变更审批台中等待人工复核的变更单列表（含变更前档案快照与拟执行变更内容）。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              status: { type: 'string', enum: ['pending', 'approved', 'rejected', 'all'], description: '按状态筛选（默认 pending）' },
+            },
+          },
+        },
+        {
+          name: 'hr_review_approval',
+          requiredScope: 'ask_data',
+          description: 'HR 人工复核审批单（Human-in-the-Loop）：经人工核对前后快照后批准执行（事务落库 + 不可篡改审计）或驳回申请。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              request_id: { type: 'string', description: '审批单 ID（如 hreq_demo_probation_01）' },
+              decision: { type: 'string', enum: ['approve', 'reject'], description: '审批决定：approve 或 reject' },
+              review_note: { type: 'string', description: '审批意见说明' },
+              reviewer_name: { type: 'string', description: '审批人姓名' },
+            },
+            required: ['request_id', 'decision'],
+          },
+        },
+        {
+          name: 'hr_list_knowledge_bases',
+          requiredScope: 'ask_doc',
+          description: '获取当前令牌获批访问的人事专题知识库清单（全员令牌仅返回全员可见库，自动物理隐藏 HR 内部指引库）。',
           inputSchema: { type: 'object', properties: {} },
+        },
+        {
+          name: 'hr_onboarding_checklist',
+          requiredScope: 'ask_doc',
+          description: '读取或保存新员工 6 步入职通关清单、8 大高频 FAQ 与个人完成进度。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              action: { type: 'string', enum: ['get', 'update'], description: 'get 读取或 update 保存进度' },
+              actor_id: { type: 'string', description: '员工标识（如用户名或工号）' },
+              completed_keys: { type: 'array', items: { type: 'string' }, description: '已完成清单项 key 列表' },
+            },
+          },
+        },
+        {
+          name: 'hr_list_my_requests',
+          requiredScope: 'ask_doc',
+          description: '查询员工本人提交的自助办事申请进度（在职/收入证明、休假/调休申请的审核状态与电子证明编号）。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              requester_name: { type: 'string', description: '申请人姓名或用户名' },
+              emp_no: { type: 'string', description: '员工工号（可选）' },
+              limit: { type: 'number', description: '返回条数（默认 20）' },
+            },
+          },
         },
         {
           name: 'hr_ask_policy',
@@ -1565,16 +1667,141 @@ export function createHrDomainPlugin({ pool }) {
             structured = await computeHrOverview(pool, projectId);
             const k = structured.kpis;
             textSummary = `当前在岗 ${k.active_headcount} 人（正式 ${k.regular_count} / 试用期 ${k.probation_count}），总编制 ${k.total_budget}，编制执行率 ${k.budget_utilization_pct}%，待人工审批变更单 ${k.pending_approvals_count} 项，实时风险预警 ${structured.alerts.length} 条。`;
-          } else if (toolName === 'hr_list_pending_approvals') {
+          } else if (toolName === 'hr_list_roster') {
+            const q = String(args.q || '').trim();
+            const dept = String(args.dept_code || '').trim();
+            const status = String(args.status || '').trim();
+            const limit = Math.min(100, Math.max(1, Number(args.limit || 50)));
+            const conds = [];
+            const vals = [];
+            if (q) {
+              vals.push(`%${q}%`);
+              const p = `$${vals.length}`;
+              conds.push(`(e.emp_no ILIKE ${p} OR e.full_name ILIKE ${p} OR e.job_title ILIKE ${p} OR d.dept_name ILIKE ${p} OR e.city ILIKE ${p})`);
+            }
+            if (dept) {
+              vals.push(dept);
+              conds.push(`e.dept_code = $${vals.length}`);
+            }
+            if (status) {
+              vals.push(status);
+              conds.push(`e.status = $${vals.length}`);
+            }
+            vals.push(limit);
+            const whereSql = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
             const { rows } = await pool.query(
-              `SELECT id, request_type, title, target_emp_no, target_emp_name, requester_name, source, reason, created_at
-               FROM public.hr_change_requests WHERE project_id=$1 AND status='pending' ORDER BY created_at DESC LIMIT 30`,
-              [projectId],
+              `SELECT e.*, d.dept_name
+               FROM hr_biz.employees e
+               LEFT JOIN hr_biz.departments d ON d.dept_code = e.dept_code
+               ${whereSql}
+               ORDER BY (CASE e.status WHEN '试用期' THEN 0 WHEN '在职' THEN 1 ELSE 2 END), e.emp_no ASC
+               LIMIT $${vals.length}`,
+              vals,
             );
-            structured = { count: rows.length, items: rows };
-            textSummary = rows.length
-              ? `当前共有 ${rows.length} 项待审批人事变更：\n` + rows.map((r) => `- [${r.id}] ${r.title}（发起人：${r.requester_name}，来源：${r.source}）`).join('\n')
-              : '当前暂无待审批的人事变更单。';
+            const items = rows.map(maskEmployeeRow);
+            structured = { count: items.length, masked_fields: ['phone', 'id_card', 'base_salary'], items };
+            textSummary = `共检索到 ${items.length} 条脱敏员工档案（手机号、证件号与薪资区间均已脱敏）。`;
+          } else if (toolName === 'hr_list_pending_approvals') {
+            const st = String(args.status || 'pending').trim();
+            const whereSt = st === 'all' ? '' : `AND status = $2`;
+            const { rows } = await pool.query(
+              `SELECT * FROM public.hr_change_requests
+               WHERE project_id=$1 ${whereSt}
+               ORDER BY (CASE status WHEN 'pending' THEN 0 ELSE 1 END), created_at DESC LIMIT 40`,
+              st === 'all' ? [projectId] : [projectId, st],
+            );
+            const items = rows.map((r) => ({ ...r, request_type_label: REQUEST_TYPE_META[r.request_type]?.label || r.request_type }));
+            structured = { count: items.length, items };
+            textSummary = items.length
+              ? `当前共有 ${items.length} 项人事变更单：\n` + items.map((r) => `- [${r.id}] ${r.title}（${r.status} · 发起人：${r.requester_name}）`).join('\n')
+              : '当前暂无符合条件的人事变更单。';
+          } else if (toolName === 'hr_review_approval') {
+            const reqId = String(args.request_id || '').trim();
+            const decision = args.decision === 'reject' ? 'reject' : 'approve';
+            if (!reqId) return rpcErr(id, -32602, '缺少 request_id');
+            try {
+              const resObj = await executeApprovalDecision(pool, {
+                projectId,
+                requestId: reqId,
+                decision,
+                reviewerId: `mcp:${group.id}`,
+                reviewerName: String(args.reviewer_name || group.name),
+                reviewerRole: 'mcp_hr_admin',
+                reviewNote: String(args.review_note || ''),
+              });
+              structured = resObj.record;
+              textSummary = resObj.message;
+            } catch (e) {
+              return rpcErr(id, e.status === 404 ? -32004 : -32002, e.message);
+            }
+          } else if (toolName === 'hr_list_knowledge_bases') {
+            const includeHrOnly = scopes.includes('ask_data');
+            const items = await listScopedKnowledgeBases(pool, projectId, { includeHrOnly });
+            structured = {
+              scope: includeHrOnly ? 'hr_admin_all' : 'all_employees_only',
+              count: items.length,
+              items,
+            };
+            textSummary = `当前已授权 ${items.length} 个知识库：` + items.map((k) => `「${k.name}」(${k.audience === 'hr_only' ? '仅 HR 内部' : '全员可见'}, ${k.doc_count} 篇)`).join('、');
+          } else if (toolName === 'hr_onboarding_checklist') {
+            const actorKey = String(args.actor_id || `mcp_actor_${group.id}`).trim() || `mcp_actor_${group.id}`;
+            const action = args.action === 'update' ? 'update' : 'get';
+            const validKeys = new Set(ONBOARDING_CHECKLIST.map((x) => x.key));
+            let completedKeys = [];
+            if (action === 'update') {
+              completedKeys = [...new Set((Array.isArray(args.completed_keys) ? args.completed_keys : []).filter((k) => validKeys.has(k)))];
+              await pool.query(
+                `INSERT INTO public.hr_onboarding_progress (user_id, completed_keys, updated_at)
+                 VALUES ($1, $2::jsonb, now())
+                 ON CONFLICT (user_id) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = now()`,
+                [actorKey, JSON.stringify(completedKeys)],
+              );
+            } else {
+              const { rows } = await pool.query(
+                `SELECT completed_keys FROM public.hr_onboarding_progress WHERE user_id=$1 LIMIT 1`,
+                [actorKey],
+              );
+              completedKeys = Array.isArray(rows[0]?.completed_keys) ? rows[0].completed_keys : [];
+            }
+            const checklist = ONBOARDING_CHECKLIST.map((item) => ({ ...item, completed: completedKeys.includes(item.key) }));
+            structured = {
+              onboarding_kb_id: 'kb_hr_onboarding',
+              onboarding_kb_name: '新人入职与答疑手册',
+              completed_keys: completedKeys,
+              checklist,
+              faqs: ONBOARDING_FAQS,
+            };
+            textSummary = `新员工入职通关清单共 ${checklist.length} 项（已完成 ${completedKeys.length}/${checklist.length}），附 ${ONBOARDING_FAQS.length} 条高频 FAQ。`;
+          } else if (toolName === 'hr_list_my_requests') {
+            const reqName = String(args.requester_name || '').trim();
+            const empNo = String(args.emp_no || '').trim();
+            const limit = Math.min(50, Math.max(1, Number(args.limit || 20)));
+            const isAdminScope = scopes.includes('ask_data');
+            const conds = ['project_id = $1'];
+            const vals = [projectId];
+            if (!isAdminScope) {
+              conds.push(`request_type IN ('employment_cert', 'leave_request')`);
+            }
+            if (empNo) {
+              vals.push(empNo);
+              conds.push(`target_emp_no = $${vals.length}`);
+            } else if (reqName) {
+              vals.push(`%${reqName}%`);
+              conds.push(`(requester_name ILIKE $${vals.length} OR target_emp_name ILIKE $${vals.length})`);
+            }
+            vals.push(limit);
+            const { rows } = await pool.query(
+              `SELECT id, request_type, title, target_emp_no, target_emp_name, requester_name, source, reason, status, executed_summary, review_note, created_at, reviewed_at
+               FROM public.hr_change_requests
+               WHERE ${conds.join(' AND ')}
+               ORDER BY created_at DESC LIMIT $${vals.length}`,
+              vals,
+            );
+            const items = rows.map((r) => ({ ...r, request_type_label: REQUEST_TYPE_META[r.request_type]?.label || r.request_type }));
+            structured = { count: items.length, items };
+            textSummary = items.length
+              ? `共查询到 ${items.length} 条自助办事申请记录。`
+              : '暂无已提交的自助办事记录。';
           } else if (toolName === 'hr_propose_change') {
             const reqType = String(args.request_type || '').trim();
             const meta = REQUEST_TYPE_META[reqType];

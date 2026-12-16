@@ -1,0 +1,76 @@
+{
+  "name": "@dsh-neigong/hr-app",
+  "version": "1.0.0",
+  "description": "内功台 HR 服务台原生自适应应用：纯标准 MCP 驱动、零密钥零直连，自动识别全员/新人与 HR 专属授权，原生融合亮/暗双主题，提供新人入职答疑、多知识库制度溯源、在线办事、HR 经营驾驶舱、脱敏花名册与写前人工审批台。",
+  "license": "Apache-2.0",
+  "author": "NeiGong-AI Contributors",
+  "homepage": "https://github.com/neigong-ai/neigong-hr/tree/main/neigong-app",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/neigong-ai/neigong-hr"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "dsh-neigong",
+    "neigong-hr",
+    "hr",
+    "onboarding",
+    "mcp",
+    "rag",
+    "human-in-the-loop"
+  ],
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./discovery": "./lib/discovery.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "lib/",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "dsh": ">=0.2.1-0 <0.3.0-0",
+    "node": ">=20.0.0"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
+    }
+  },
+  "dsh-neigong": {
+    "title": "HR 服务台",
+    "category": "ui",
+    "kind": "plugin"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.4"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    }
+  }
+}
