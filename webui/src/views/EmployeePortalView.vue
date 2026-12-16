@@ -208,6 +208,31 @@
           <div class="ng-card" style="margin-top:16px">
             <div class="ng-card-head">
               <div>
+                <h2 class="ng-card-title">我的正式电子证明（PDF 签章）</h2>
+                <p class="ng-card-sub">HR 批准后自动签发，支持直接下载 PDF 与防伪核验</p>
+              </div>
+              <button class="ng-btn sm" @click="loadMyCertificates">刷新</button>
+            </div>
+            <div v-if="!myCerts.length" class="ng-card-body" style="color:var(--hr-text-muted);font-size:13px">
+              暂无已签发电子证明，可点击顶部「开具在职证明」发起申请。
+            </div>
+            <div v-for="c in myCerts" :key="c.cert_no" class="ng-list-row">
+              <div>
+                <div style="font-size:13.5px;font-weight:600">{{ c.cert_no }} · {{ c.purpose }}</div>
+                <div style="font-size:12px;color:var(--hr-text-muted);margin-top:3px">
+                  核验码：<code>{{ c.verify_code }}</code> · 签发人：{{ c.issued_by }}
+                </div>
+              </div>
+              <div style="display:flex;gap:6px;flex-shrink:0">
+                <button class="ng-btn sm" @click="verifyCert(c)">核验</button>
+                <button class="ng-btn sm emerald" @click="downloadCertPdf(c.cert_no)">下载 PDF</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="ng-card" style="margin-top:16px">
+            <div class="ng-card-head">
+              <div>
                 <h2 class="ng-card-title">我的自助申请进度</h2>
                 <p class="ng-card-sub">提交后直达 HR 变更审批台审核办理</p>
               </div>
@@ -221,9 +246,14 @@
                 <div style="font-size:13.5px;font-weight:600">{{ r.title }}</div>
                 <div style="font-size:12px;color:var(--hr-text-muted);margin-top:3px">{{ r.executed_summary || r.reason }}</div>
               </div>
-              <span class="ng-chip" :class="r.status === 'approved' ? 'emerald' : r.status === 'rejected' ? 'red' : 'amber'">
-                {{ r.status === 'approved' ? '已办结' : r.status === 'rejected' ? '已驳回' : 'HR 审核中' }}
-              </span>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+                <button v-if="r.status === 'approved' && r.payload_json?.cert_no" class="ng-btn sm emerald" @click="downloadCertPdf(r.payload_json.cert_no)">
+                  下载 PDF
+                </button>
+                <span class="ng-chip" :class="r.status === 'approved' ? 'emerald' : r.status === 'rejected' ? 'red' : 'amber'">
+                  {{ r.status === 'approved' ? '已办结' : r.status === 'rejected' ? '已驳回' : 'HR 审核中' }}
+                </span>
+              </div>
             </div>
           </div>
         </section>
@@ -273,7 +303,7 @@ import { ref, computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { marked } from 'marked';
 import { ElMessage } from 'element-plus';
-import { api } from '../api/client.js';
+import { api, getToken } from '../api/client.js';
 import { useHrStore } from '../stores/hr.js';
 
 const router = useRouter();
@@ -303,6 +333,7 @@ const qaMessages = ref([]);
 const questionInput = ref('');
 const asking = ref(false);
 const myRequests = ref([]);
+const myCerts = ref([]);
 
 const applyDialog = ref(false);
 const applyForm = ref({
@@ -419,11 +450,35 @@ async function loadMyRequests() {
   myRequests.value = res.items || [];
 }
 
+async function loadMyCertificates() {
+  const res = await api.get('/api/hr/certificates');
+  myCerts.value = res.items || [];
+}
+
+function downloadCertPdf(certNo) {
+  const tok = getToken();
+  window.open(`/api/hr/certificates/${encodeURIComponent(certNo)}/pdf?token=${encodeURIComponent(tok)}`, '_blank', 'noopener');
+}
+
+async function verifyCert(cert) {
+  try {
+    const res = await api.get(`/api/hr/certificates/verify?cert_no=${encodeURIComponent(cert.cert_no)}&code=${encodeURIComponent(cert.verify_code)}`);
+    if (res.valid) {
+      ElMessage.success(`核验通过：${res.company_name} 签发给 ${res.holder_masked}（${res.purpose}）`);
+    } else {
+      ElMessage.error(res.message || '核验失败');
+    }
+  } catch (err) {
+    ElMessage.error(err.message);
+  }
+}
+
 async function loadPortalData() {
-  const [kbRes, obRes, reqRes] = await Promise.all([
+  const [kbRes, obRes, reqRes, certRes] = await Promise.all([
     api.get('/api/hr/knowledge-bases'),
     api.get('/api/hr/portal/onboarding'),
     api.get('/api/hr/approvals?status=all'),
+    api.get('/api/hr/certificates').catch(() => ({ items: [] })),
   ]);
   publicKbs.value = (kbRes.items || []).filter((k) => k.audience !== 'hr_only');
   onboardingKbId.value = obRes.onboarding_kb_id || 'kb_hr_onboarding';
@@ -431,6 +486,7 @@ async function loadPortalData() {
   checklist.value = obRes.checklist || [];
   faqs.value = obRes.faqs || [];
   myRequests.value = reqRes.items || [];
+  myCerts.value = certRes.items || [];
 }
 
 function doLogout() {

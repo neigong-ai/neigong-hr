@@ -303,8 +303,10 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
     assert.ok(adminTools.includes('hr_propose_change'));
     assert.ok(adminTools.includes('hr_list_knowledge_bases'));
     assert.ok(adminTools.includes('hr_list_roster'));
+    assert.ok(adminTools.includes('hr_list_candidates'));
+    assert.ok(adminTools.includes('hr_list_my_certificates'));
     assert.ok(adminTools.includes('hr_review_approval'));
-    assert.equal(adminTools.length, 13, 'HR Admin MCP must expose all 13 HR tools');
+    assert.equal(adminTools.length, 15, 'HR Admin MCP must expose all 15 HR tools');
 
     const mcpAdminKbs = await apiJson(baseUrl, '/api/hr/mcp/v1', {
       method: 'POST',
@@ -342,6 +344,7 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
     assert.deepEqual(empTools.sort(), [
       'hr_ask_policy',
       'hr_list_knowledge_bases',
+      'hr_list_my_certificates',
       'hr_list_my_requests',
       'hr_onboarding_checklist',
       'hr_onboarding_qa',
@@ -448,7 +451,8 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
     const toolsByName = Object.fromEntries(mcpAdminList.json.result.tools.map((t) => [t.name, t]));
     for (const roName of [
       'hr_ask_hybrid', 'hr_ask_data', 'hr_cockpit_summary', 'hr_list_roster', 'hr_list_pending_approvals',
-      'hr_list_knowledge_bases', 'hr_list_my_requests', 'hr_ask_policy', 'hr_onboarding_qa', 'hr_search_policies',
+      'hr_list_candidates', 'hr_list_knowledge_bases', 'hr_list_my_requests', 'hr_list_my_certificates',
+      'hr_ask_policy', 'hr_onboarding_qa', 'hr_search_policies',
     ]) {
       assert.equal(toolsByName[roName]?.annotations?.readOnlyHint, true, `${roName} must advertise readOnlyHint: true`);
     }
@@ -491,7 +495,7 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
         body: { jsonrpc: '2.0', id: 91, method: 'tools/list', params: {} },
       });
       assert.equal(sysList.status, 200);
-      assert.equal(sysList.json.result.tools.length, 13);
+      assert.equal(sysList.json.result.tools.length, 15);
 
       const sysCallBlocked = await apiJson(baseUrl, '/api/hr/mcp/v1', {
         method: 'POST',
@@ -538,7 +542,7 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
         body: { jsonrpc: '2.0', id: 96, method: 'tools/list', params: {} },
       });
       assert.equal(empJwtList.status, 200);
-      assert.equal(empJwtList.json.result.tools.length, 7);
+      assert.equal(empJwtList.json.result.tools.length, 8);
 
       const empJwtKbs = await apiJson(baseUrl, '/api/hr/mcp/v1', {
         method: 'POST',
@@ -594,7 +598,7 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
         token: hrDirToken,
         body: { jsonrpc: '2.0', id: 100, method: 'tools/list', params: {} },
       });
-      assert.equal(hrDirList.json.result.tools.length, 13);
+      assert.equal(hrDirList.json.result.tools.length, 15);
 
       const hrDirReview = await apiJson(baseUrl, '/api/hr/mcp/v1', {
         method: 'POST',
@@ -621,6 +625,95 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
         [eeReqId],
       );
       assert.equal(audRows[0]?.actor_name, '林舒');
+
+      // 10. Real Signed Electronic Certificate PDF Generation, Download & Anti-Forgery Verification
+      const issuedCertNo = hrDirReview.json.result.structuredContent.payload_json?.cert_no;
+      const issuedVerifyCode = hrDirReview.json.result.structuredContent.payload_json?.verify_code;
+      assert.ok(issuedCertNo && issuedCertNo.startsWith('CERT-'), 'Approving employment_cert must issue real cert_no');
+      assert.ok(issuedVerifyCode && issuedVerifyCode.startsWith('VFY-'), 'Approving employment_cert must issue real verify_code');
+
+      const pdfRes = await fetch(`${baseUrl}/api/hr/certificates/${issuedCertNo}/pdf`, {
+        headers: { Authorization: `Bearer ${empToken}` },
+      });
+      assert.equal(pdfRes.status, 200);
+      assert.equal(pdfRes.headers.get('content-type'), 'application/pdf');
+      const pdfBuf = Buffer.from(await pdfRes.arrayBuffer());
+      assert.ok(pdfBuf.subarray(0, 5).toString() === '%PDF-', 'Downloaded certificate must be a real PDF binary');
+      assert.ok(pdfBuf.length > 5000, `Expected real embedded-font PDF (>5KB), got ${pdfBuf.length} bytes`);
+
+      const verifyOk = await apiJson(baseUrl, `/api/hr/certificates/verify?cert_no=${issuedCertNo}&code=${issuedVerifyCode}`);
+      assert.equal(verifyOk.status, 200);
+      assert.equal(verifyOk.json.data.valid, true);
+      assert.equal(verifyOk.json.data.holder_masked, '林**');
+
+      const verifyBad = await apiJson(baseUrl, `/api/hr/certificates/verify?cert_no=${issuedCertNo}&code=WRONG-CODE`);
+      assert.equal(verifyBad.json.data.valid, false);
+
+      // 11. Real Recruiting Pipeline -> Resume Upload Extraction -> Interview Eval -> Offer HITL -> Auto Probation Onboarding
+      const empRecruitDenied = await apiJson(baseUrl, '/api/hr/recruiting/candidates', { token: empToken });
+      assert.equal(empRecruitDenied.status, 403);
+
+      const resumeMd = '# 顾青崖\n姓名：顾青崖\n电话：13988776655\n邮箱：guqingya@example-cand.local\n城市：上海\n学历：硕士\n工作经验：5 年后端研发经验\n技术栈：Go, Node.js, PostgreSQL, Kubernetes, MCP';
+      const fd = new FormData();
+      fd.append('opening_id', 'job_eng_platform');
+      fd.append('source', '员工内推');
+      fd.append('file', new Blob([resumeMd], { type: 'text/markdown' }), '顾青崖_后端架构师简历.md');
+      const candUploadRes = await fetch(`${baseUrl}/api/hr/recruiting/candidates`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: fd,
+      });
+      assert.equal(candUploadRes.status, 201);
+      const candUploadJson = await candUploadRes.json();
+      const candId = candUploadJson.data.id;
+      assert.equal(candUploadJson.data.full_name, '顾青崖');
+      assert.equal(candUploadJson.data.city, '上海');
+      assert.ok(candUploadJson.data.skills.includes('Go') && candUploadJson.data.skills.includes('PostgreSQL'));
+      assert.ok(candUploadJson.data.phone_masked.includes('****'));
+
+      const evalRes = await apiJson(baseUrl, `/api/hr/recruiting/candidates/${candId}/evaluations`, {
+        method: 'POST',
+        token: adminToken,
+        body: { round: '终面', score: 5, recommendation: '强烈推荐', comment: '架构能力突出，建议录用' },
+      });
+      assert.equal(evalRes.status, 201);
+      assert.equal(evalRes.json.data.stage, 'interview');
+
+      const offerProp = await apiJson(baseUrl, `/api/hr/recruiting/candidates/${candId}/propose-offer`, {
+        method: 'POST',
+        token: adminToken,
+        body: { dept_code: 'ENG', job_title: '高级平台后端工程师', job_level: 'P7', base_salary: 35000, hire_date: '2026-12-25' },
+      });
+      assert.equal(offerProp.status, 201);
+      const offerReqId = offerProp.json.data.id;
+      createdReqIds.push(offerReqId);
+
+      // Verify candidate is offer_pending and NOT yet inserted into hr_biz.employees before HR approval!
+      const preHireEmp = await pool.query(`SELECT emp_no FROM hr_biz.employees WHERE full_name='顾青崖'`);
+      assert.equal(preHireEmp.rows.length, 0);
+
+      // Approve Offer HITL -> atomically creates new probationary employee + marks candidate hired!
+      const offerApproved = await apiJson(baseUrl, `/api/hr/approvals/${offerReqId}/approve`, {
+        method: 'POST',
+        token: adminToken,
+        body: { review_note: '核对编制与薪资定级无误，同意发放 Offer 并建档' },
+      });
+      assert.equal(offerApproved.status, 200);
+      const hiredEmpNo = offerApproved.json.data.payload_json?.hired_emp_no;
+      assert.ok(hiredEmpNo && hiredEmpNo.startsWith('EMP'), `Expected auto-generated emp_no, got ${hiredEmpNo}`);
+
+      const postHireEmp = await pool.query(`SELECT emp_no, status, dept_code FROM hr_biz.employees WHERE emp_no=$1`, [hiredEmpNo]);
+      assert.equal(postHireEmp.rows[0]?.status, '试用期');
+      assert.equal(postHireEmp.rows[0]?.dept_code, 'ENG');
+
+      const postCand = await pool.query(`SELECT stage, hired_emp_no FROM hr_biz.candidates WHERE id=$1`, [candId]);
+      assert.equal(postCand.rows[0]?.stage, 'hired');
+      assert.equal(postCand.rows[0]?.hired_emp_no, hiredEmpNo);
+
+      // Cleanup temporary certificate, candidate & auto-hired test employee
+      await pool.query(`DELETE FROM public.hr_certificates WHERE cert_no=$1`, [issuedCertNo]);
+      await pool.query(`DELETE FROM hr_biz.candidates WHERE id=$1`, [candId]);
+      await pool.query(`DELETE FROM hr_biz.employees WHERE emp_no=$1`, [hiredEmpNo]);
     } finally {
       await jwks.close();
     }

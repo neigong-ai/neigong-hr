@@ -106,12 +106,71 @@ CREATE TABLE IF NOT EXISTS public.hr_onboarding_progress (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS public.hr_certificates (
+  cert_no TEXT PRIMARY KEY,
+  verify_code TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  request_id TEXT NOT NULL UNIQUE,
+  emp_no TEXT NOT NULL,
+  full_name TEXT NOT NULL,
+  dept_name TEXT NOT NULL DEFAULT '',
+  job_title TEXT NOT NULL DEFAULT '',
+  job_level TEXT NOT NULL DEFAULT '',
+  hire_date TEXT NOT NULL DEFAULT '',
+  id_card_masked TEXT NOT NULL DEFAULT '',
+  purpose TEXT NOT NULL DEFAULT '常规在职证明',
+  include_salary BOOLEAN NOT NULL DEFAULT FALSE,
+  salary_statement TEXT NOT NULL DEFAULT '',
+  company_name TEXT NOT NULL DEFAULT '星河数智科技有限公司',
+  issued_by TEXT NOT NULL DEFAULT '',
+  issued_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS hr_biz.job_openings (
+  id TEXT PRIMARY KEY,
+  dept_code TEXT NOT NULL REFERENCES hr_biz.departments(dept_code) ON UPDATE CASCADE,
+  title TEXT NOT NULL,
+  job_level TEXT NOT NULL DEFAULT 'P6',
+  city TEXT NOT NULL DEFAULT '北京',
+  headcount INT NOT NULL DEFAULT 1,
+  salary_range TEXT NOT NULL DEFAULT '22K–32K',
+  hiring_manager TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open',
+  requirements TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS hr_biz.candidates (
+  id TEXT PRIMARY KEY,
+  opening_id TEXT REFERENCES hr_biz.job_openings(id) ON DELETE SET NULL,
+  full_name TEXT NOT NULL,
+  phone TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  city TEXT NOT NULL DEFAULT '北京',
+  education TEXT NOT NULL DEFAULT '',
+  experience_years NUMERIC(4,1) NOT NULL DEFAULT 3,
+  current_company TEXT NOT NULL DEFAULT '',
+  skills_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  resume_filename TEXT NOT NULL DEFAULT '',
+  resume_text TEXT NOT NULL DEFAULT '',
+  stage TEXT NOT NULL DEFAULT 'new',
+  source TEXT NOT NULL DEFAULT '社招直投',
+  evaluations_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  offer_request_id TEXT NOT NULL DEFAULT '',
+  hired_emp_no TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE INDEX IF NOT EXISTS idx_hr_emp_dept ON hr_biz.employees(dept_code);
 CREATE INDEX IF NOT EXISTS idx_hr_emp_status ON hr_biz.employees(status);
 CREATE INDEX IF NOT EXISTS idx_hr_att_month ON hr_biz.attendance_monthly(stat_month);
 CREATE INDEX IF NOT EXISTS idx_hr_req_project_status ON public.hr_change_requests(project_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_hr_audit_project ON public.hr_audit_logs(project_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_hr_kb_profiles_proj ON public.hr_kb_profiles(project_id, audience, sort_order);
+CREATE INDEX IF NOT EXISTS idx_hr_cert_emp ON public.hr_certificates(emp_no, issued_at DESC);
+CREATE INDEX IF NOT EXISTS idx_hr_cand_opening_stage ON hr_biz.candidates(opening_id, stage, created_at DESC);
 `;
 
 export async function ensureHrSchema(pool) {

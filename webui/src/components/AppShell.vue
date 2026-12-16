@@ -25,6 +25,10 @@
           <span class="hr-dot"></span>
           <span>组织与花名册</span>
         </router-link>
+        <router-link to="/recruiting" class="hr-nav-item" active-class="active">
+          <span class="hr-dot"></span>
+          <span>招聘与录用</span>
+        </router-link>
         <router-link to="/policies" class="hr-nav-item" active-class="active">
           <span class="hr-dot"></span>
           <span>人事制度库</span>

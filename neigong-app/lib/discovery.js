@@ -13,6 +13,7 @@ export const NEIGONG_HR_TOOLS = Object.freeze([
   'hr_list_roster',
   'hr_list_pending_approvals',
   'hr_review_approval',
+  'hr_list_candidates',
   'hr_list_knowledge_bases',
   'hr_onboarding_checklist',
   'hr_onboarding_qa',
@@ -20,6 +21,7 @@ export const NEIGONG_HR_TOOLS = Object.freeze([
   'hr_search_policies',
   'hr_propose_change',
   'hr_list_my_requests',
+  'hr_list_my_certificates',
 ])
 
 const TOOL_REGEX = new RegExp(`^mcp__(.+?)__(${NEIGONG_HR_TOOLS.join('|')})$`)
@@ -96,6 +98,7 @@ export function discoverHrConnections(toolsService) {
       hybrid: Boolean(t.hr_ask_hybrid),
       data: Boolean(t.hr_ask_data),
       roster: Boolean(t.hr_list_roster),
+      candidates: Boolean(t.hr_list_candidates),
       approvals: Boolean(t.hr_list_pending_approvals),
       reviewApproval: Boolean(t.hr_review_approval),
       kbs: Boolean(t.hr_list_knowledge_bases),
@@ -105,6 +108,7 @@ export function discoverHrConnections(toolsService) {
       search: Boolean(t.hr_search_policies),
       propose: Boolean(t.hr_propose_change),
       myRequests: Boolean(t.hr_list_my_requests),
+      myCertificates: Boolean(t.hr_list_my_certificates),
     }
 
     connections.push({

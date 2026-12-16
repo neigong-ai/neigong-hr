@@ -11,15 +11,47 @@ import {
   looksLikeJwt,
   verifyEeJwt,
 } from '../core/ee-jwt.js';
+import { generateCertificatePdfBuffer } from '../core/cert-pdf.js';
+import { parseResumeBuffer } from '../core/resume-parser.js';
 
 const REQUEST_TYPE_META = {
   confirm_probation: { label: '试用期转正', selfService: false },
   transfer: { label: '部门调岗', selfService: false },
   salary_adjust: { label: '薪酬调整', selfService: false },
   offboard: { label: '离职办理', selfService: false },
+  hire_offer: { label: '录用 Offer 与入职建档', selfService: false },
   employment_cert: { label: '在职 / 收入证明', selfService: true },
   leave_request: { label: '年假 / 病假 / 调休申请', selfService: true },
 };
+
+const CANDIDATE_STAGES = new Set(['new', 'screening', 'interview', 'offer_pending', 'hired', 'rejected']);
+
+function maskCandidateRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    opening_id: row.opening_id || '',
+    opening_title: row.opening_title || '',
+    dept_code: row.dept_code || '',
+    dept_name: row.dept_name || '',
+    full_name: row.full_name,
+    phone_masked: maskPhone(row.phone),
+    email: row.email || '',
+    city: row.city || '北京',
+    education: row.education || '',
+    experience_years: Number(row.experience_years || 0),
+    current_company: row.current_company || '',
+    skills: Array.isArray(row.skills_json) ? row.skills_json : [],
+    resume_filename: row.resume_filename || '',
+    stage: row.stage || 'new',
+    source: row.source || '社招直投',
+    evaluations: Array.isArray(row.evaluations_json) ? row.evaluations_json : [],
+    offer_request_id: row.offer_request_id || '',
+    hired_emp_no: row.hired_emp_no || '',
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
 
 const HR_DATA_INTENT_RE =
   /部门|人数|在岗|编制|执行率|离职率|试用期|合同|花名册|出勤|考勤率|加班|绩效|职级|薪资|薪酬|人均|平均|工龄|司龄|多少人|几人|名单|汇总|统计|排名|对比|趋势|占比|前\s*\d+|top\s*\d+/i;
@@ -373,8 +405,14 @@ function parseMultipartFile(req) {
     const bb = Busboy({ headers: req.headers, limits: { fileSize: 20 * 1024 * 1024 } });
     let fileBuf = null;
     let filename = '';
+    let mimeType = '';
+    const fields = {};
+    bb.on('field', (name, val) => {
+      fields[name] = String(val || '');
+    });
     bb.on('file', (_name, stream, info) => {
-      filename = info.filename || 'roster.csv';
+      filename = info.filename || 'upload.bin';
+      mimeType = info.mimeType || '';
       const chunks = [];
       stream.on('data', (c) => chunks.push(c));
       stream.on('end', () => {
@@ -382,7 +420,7 @@ function parseMultipartFile(req) {
       });
     });
     bb.on('error', reject);
-    bb.on('finish', () => resolve({ filename, buffer: fileBuf }));
+    bb.on('finish', () => resolve({ filename, mimeType, buffer: fileBuf, fields }));
     req.pipe(bb);
   });
 }
@@ -575,9 +613,25 @@ async function createPendingChangeRequest(pool, {
   }
 
   const id = `hreq_${randomUUID().replace(/-/g, '').slice(0, 14)}`;
-  const targetName = emp?.full_name || payload.target_emp_name || requesterName || '';
+  let targetName = emp?.full_name || payload.target_emp_name || requesterName || '';
+  let beforeSnapshot = emp ? maskEmployeeRow(emp) : {};
+
+  if (requestType === 'hire_offer' && payload.candidate_id) {
+    const { rows: candRows } = await pool.query(
+      `SELECT c.*, o.title AS opening_title, o.dept_code, d.dept_name
+       FROM hr_biz.candidates c
+       LEFT JOIN hr_biz.job_openings o ON o.id = c.opening_id
+       LEFT JOIN hr_biz.departments d ON d.dept_code = o.dept_code
+       WHERE c.id = $1 LIMIT 1`,
+      [payload.candidate_id],
+    );
+    if (candRows[0]) {
+      targetName = candRows[0].full_name;
+      beforeSnapshot = maskCandidateRow(candRows[0]);
+    }
+  }
+
   const finalTitle = title || `${meta.label}${targetName ? ` · ${targetName}` : ''}`;
-  const beforeSnapshot = emp ? maskEmployeeRow(emp) : {};
 
   const { rows } = await pool.query(
     `INSERT INTO public.hr_change_requests
@@ -599,6 +653,12 @@ async function createPendingChangeRequest(pool, {
       JSON.stringify(payload || {}),
     ],
   );
+  if (requestType === 'hire_offer' && payload.candidate_id) {
+    await pool.query(
+      `UPDATE hr_biz.candidates SET stage = 'offer_pending', offer_request_id = $2, updated_at = now() WHERE id = $1`,
+      [payload.candidate_id, id],
+    );
+  }
   return rows[0];
 }
 
@@ -622,6 +682,12 @@ async function executeApprovalDecision(pool, {
     );
     if (!rows.length) {
       throw Object.assign(new Error('未找到待审批的变更单'), { status: 404 });
+    }
+    if (rows[0].request_type === 'hire_offer' && rows[0].payload_json?.candidate_id) {
+      await pool.query(
+        `UPDATE hr_biz.candidates SET stage='interview', updated_at=now() WHERE id=$1 AND stage='offer_pending'`,
+        [rows[0].payload_json.candidate_id],
+      );
     }
     await writeAuditLog(pool, {
       projectId,
@@ -658,8 +724,9 @@ async function executeApprovalDecision(pool, {
       throw Object.assign(new Error(`该审批单当前状态为 ${item.status}，无法重复审批`), { status: 409 });
     }
 
-    const payload = item.payload_json || {};
+    const payload = { ...(item.payload_json || {}) };
     let executedSummary = '';
+    let resolvedTargetEmpNo = item.target_emp_no || '';
 
     if (item.request_type === 'confirm_probation') {
       if (!item.target_emp_no) throw Object.assign(new Error('缺少目标员工工号'), { status: 422 });
@@ -709,9 +776,113 @@ async function executeApprovalDecision(pool, {
       if (!item.target_emp_no) throw Object.assign(new Error('缺少目标员工工号'), { status: 422 });
       await client.query(`UPDATE hr_biz.employees SET status='离职', updated_at=now() WHERE emp_no=$1`, [item.target_emp_no]);
       executedSummary = `已完成员工 ${item.target_emp_name}（${item.target_emp_no}）离职状态归档`;
+    } else if (item.request_type === 'hire_offer') {
+      const candId = String(payload.candidate_id || '').trim();
+      const { rows: candRows } = candId
+        ? await client.query(
+            `SELECT c.*, o.dept_code AS opening_dept, o.title AS opening_title, o.job_level AS opening_level, o.hiring_manager
+             FROM hr_biz.candidates c
+             LEFT JOIN hr_biz.job_openings o ON o.id = c.opening_id
+             WHERE c.id = $1 FOR UPDATE OF c`,
+            [candId],
+          )
+        : { rows: [] };
+      const cand = candRows[0] || null;
+      const fullName = String(payload.full_name || cand?.full_name || item.target_emp_name || '').trim();
+      const deptCode = String(payload.dept_code || cand?.opening_dept || 'ENG').trim();
+      const jobTitle = String(payload.job_title || cand?.opening_title || '高级工程师').trim();
+      const jobLevel = String(payload.job_level || cand?.opening_level || 'P6').trim();
+      const baseSalary = Number(payload.base_salary || 26000) || 26000;
+      const city = String(payload.city || cand?.city || '北京').trim();
+      const managerName = String(payload.manager_name || cand?.hiring_manager || '').trim();
+      if (!fullName) throw Object.assign(new Error('录用审批单缺少候选人姓名'), { status: 422 });
+
+      const { rows: deptCheck } = await client.query(`SELECT dept_name FROM hr_biz.departments WHERE dept_code=$1`, [deptCode]);
+      if (!deptCheck.length) throw Object.assign(new Error(`目标部门 ${deptCode} 不存在`), { status: 422 });
+
+      const { rows: maxEmpRows } = await client.query(
+        `SELECT MAX(substring(emp_no from 4)::int) AS max_num FROM hr_biz.employees WHERE emp_no ~ '^EMP[0-9]+$'`,
+      );
+      const nextNum = Number(maxEmpRows[0]?.max_num || 32) + 1;
+      const newEmpNo = `EMP${String(nextNum).padStart(3, '0')}`;
+      const hireDateStr = String(payload.hire_date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+      const hireDt = new Date(`${hireDateStr}T00:00:00Z`);
+      const probEnd = new Date(hireDt.getTime() + 180 * 86400 * 1000).toISOString().slice(0, 10);
+      const contractEnd = new Date(hireDt.getTime() + 365 * 3 * 86400 * 1000).toISOString().slice(0, 10);
+      const usernameBase = (cand?.email ? cand.email.split('@')[0] : newEmpNo.toLowerCase()).replace(/[^a-zA-Z0-9_]/g, '').toLowerCase() || newEmpNo.toLowerCase();
+
+      await client.query(
+        `INSERT INTO hr_biz.employees
+         (emp_no, full_name, username, dept_code, job_title, job_level, employment_type, status, city, hire_date, probation_end_date, contract_end_date, manager_name, phone, email, id_card, base_salary, perf_rating, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,'正式','试用期',$7,$8,$9,$10,$11,$12,$13,'待报到核验',$14,'B+',now())`,
+        [
+          newEmpNo,
+          fullName,
+          usernameBase,
+          deptCode,
+          jobTitle,
+          jobLevel,
+          city,
+          hireDateStr,
+          probEnd,
+          contractEnd,
+          managerName,
+          cand?.phone || '13800000000',
+          cand?.email || `${newEmpNo.toLowerCase()}@xinghe-demo.local`,
+          baseSalary,
+        ],
+      );
+      if (cand) {
+        await client.query(
+          `UPDATE hr_biz.candidates SET stage='hired', hired_emp_no=$2, offer_request_id=$3, updated_at=now() WHERE id=$1`,
+          [cand.id, newEmpNo, item.id],
+        );
+      }
+      resolvedTargetEmpNo = newEmpNo;
+      payload.hired_emp_no = newEmpNo;
+      payload.hire_date = hireDateStr;
+      executedSummary = `已批准录用 ${fullName} 并自动建档为试用期员工 ${newEmpNo}（${deptCheck[0].dept_name} · ${jobTitle} ${jobLevel}，试用期至 ${probEnd}）`;
     } else if (item.request_type === 'employment_cert') {
       const certNo = `CERT-${new Date().getFullYear()}-${randomUUID().slice(0, 6).toUpperCase()}`;
-      executedSummary = `已签发电子证明编号 ${certNo}（用途：${payload.purpose || '常规在职证明'}）`;
+      const verifyCode = `VFY-${randomUUID().replace(/-/g, '').slice(0, 4).toUpperCase()}-${randomUUID().replace(/-/g, '').slice(4, 8).toUpperCase()}`;
+      let empRow = null;
+      if (item.target_emp_no) {
+        const { rows: eRows } = await client.query(
+          `SELECT e.*, d.dept_name FROM hr_biz.employees e LEFT JOIN hr_biz.departments d ON d.dept_code = e.dept_code WHERE e.emp_no = $1 LIMIT 1`,
+          [item.target_emp_no],
+        );
+        empRow = eRows[0] || null;
+      }
+      const includeSalary = Boolean(payload.include_salary);
+      const salaryStmt = includeSalary && empRow ? maskSalaryBand(empRow.base_salary) : '';
+      const hireDate = empRow?.hire_date instanceof Date ? empRow.hire_date.toISOString().slice(0, 10) : String(empRow?.hire_date || '').slice(0, 10);
+
+      await client.query(
+        `INSERT INTO public.hr_certificates
+         (cert_no, verify_code, project_id, request_id, emp_no, full_name, dept_name, job_title, job_level, hire_date, id_card_masked, purpose, include_salary, salary_statement, company_name, issued_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'星河数智科技有限公司',$15)`,
+        [
+          certNo,
+          verifyCode,
+          projectId,
+          item.id,
+          empRow?.emp_no || item.target_emp_no || 'EMP',
+          empRow?.full_name || item.target_emp_name || item.requester_name || '在职员工',
+          empRow?.dept_name || '',
+          empRow?.job_title || '',
+          empRow?.job_level || '',
+          hireDate,
+          empRow ? maskIdCard(empRow.id_card) : '',
+          String(payload.purpose || '常规在职证明'),
+          includeSalary,
+          salaryStmt,
+          reviewerName || '人力资源部',
+        ],
+      );
+      payload.cert_no = certNo;
+      payload.verify_code = verifyCode;
+      payload.pdf_url = `/api/hr/certificates/${certNo}/pdf`;
+      executedSummary = `已签发电子证明 PDF 编号 ${certNo}（核验码：${verifyCode}，用途：${payload.purpose || '常规在职证明'}）`;
     } else if (item.request_type === 'leave_request') {
       const days = Number(payload.days || 1);
       if (item.target_emp_no) {
@@ -727,10 +898,10 @@ async function executeApprovalDecision(pool, {
 
     const { rows: updatedRows } = await client.query(
       `UPDATE public.hr_change_requests
-       SET status='approved', reviewer_id=$2, reviewer_name=$3, review_note=$4, executed_summary=$5, reviewed_at=now()
+       SET status='approved', target_emp_no=$2, payload_json=$3::jsonb, reviewer_id=$4, reviewer_name=$5, review_note=$6, executed_summary=$7, reviewed_at=now()
        WHERE id=$1
        RETURNING *`,
-      [requestId, reviewerId || '', reviewerName || 'HR 审批人', note, executedSummary],
+      [requestId, resolvedTargetEmpNo, JSON.stringify(payload), reviewerId || '', reviewerName || 'HR 审批人', note, executedSummary],
     );
 
     await client.query(
@@ -1420,6 +1591,393 @@ export function createHrDomainPlugin({ pool }) {
         return ok(res, result, result.reachable ? `JWKS 公钥拉取成功（共 ${result.key_count} 把 RSA 公钥）` : (result.error || 'JWKS 连接失败'));
       });
 
+      // ==================== 6.6 Signed Electronic Certificates (PDF + Verification) ====================
+      reg('GET', '/api/hr/certificates/verify', async (_req, res, _params, url) => {
+        const certNo = String(url.searchParams.get('cert_no') || '').trim();
+        const code = String(url.searchParams.get('code') || '').trim();
+        if (!certNo) return fail(res, 422, '请提供证明编号 cert_no');
+        const { rows } = await pool.query(
+          `SELECT cert_no, verify_code, full_name, dept_name, job_title, purpose, company_name, issued_by, issued_at
+           FROM public.hr_certificates WHERE cert_no = $1 LIMIT 1`,
+          [certNo],
+        );
+        const c = rows[0];
+        if (!c || (code && c.verify_code.toUpperCase() !== code.toUpperCase())) {
+          return ok(res, { valid: false, cert_no: certNo, message: '未查询到匹配的官方电子证明或核验码错误' });
+        }
+        const holderMasked = c.full_name.length <= 1 ? '*' : `${c.full_name[0]}${'*'.repeat(c.full_name.length - 1)}`;
+        return ok(res, {
+          valid: true,
+          cert_no: c.cert_no,
+          company_name: c.company_name,
+          holder_masked: holderMasked,
+          dept_name: c.dept_name,
+          job_title: c.job_title,
+          purpose: c.purpose,
+          issued_by: c.issued_by,
+          issued_at: c.issued_at,
+        });
+      });
+
+      reg('GET', '/api/hr/certificates', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        if (hrCtx.isHrManager) {
+          const { rows } = await pool.query(
+            `SELECT * FROM public.hr_certificates WHERE project_id=$1 ORDER BY issued_at DESC LIMIT 100`,
+            [hrCtx.projectId],
+          );
+          return ok(res, { items: rows.map((r) => ({ ...r, pdf_url: `/api/hr/certificates/${r.cert_no}/pdf` })) });
+        }
+        const { rows: selfEmp } = await pool.query(
+          `SELECT emp_no FROM hr_biz.employees WHERE lower(username)=lower($1) OR lower(email)=lower($2) LIMIT 1`,
+          [hrCtx.username, hrCtx.user.email || ''],
+        );
+        const myEmpNo = selfEmp[0]?.emp_no || '';
+        const { rows } = myEmpNo
+          ? await pool.query(
+              `SELECT * FROM public.hr_certificates WHERE project_id=$1 AND emp_no=$2 ORDER BY issued_at DESC LIMIT 50`,
+              [hrCtx.projectId, myEmpNo],
+            )
+          : { rows: [] };
+        return ok(res, { items: rows.map((r) => ({ ...r, pdf_url: `/api/hr/certificates/${r.cert_no}/pdf` })) });
+      });
+
+      reg('GET', '/api/hr/certificates/:certNo/pdf', async (req, res, params, url) => {
+        const qToken = String(url.searchParams.get('token') || '').trim();
+        const headers = qToken && !req.headers.authorization ? { ...req.headers, authorization: `Bearer ${qToken}` } : req.headers;
+        const hrCtx = await resolveHrContext(pool, ctx.identity, headers, url.searchParams.get('project_id'));
+        const { rows } = await pool.query(
+          `SELECT * FROM public.hr_certificates WHERE cert_no=$1 LIMIT 1`,
+          [params.certNo],
+        );
+        const cert = rows[0];
+        if (!cert) return fail(res, 404, '电子证明不存在');
+
+        if (!hrCtx.isHrManager) {
+          const { rows: selfEmp } = await pool.query(
+            `SELECT emp_no FROM hr_biz.employees WHERE lower(username)=lower($1) OR lower(email)=lower($2) LIMIT 1`,
+            [hrCtx.username, hrCtx.user.email || ''],
+          );
+          const myEmpNo = selfEmp[0]?.emp_no || '';
+          if (!myEmpNo || cert.emp_no !== myEmpNo) {
+            return fail(res, 403, '权限不足：普通员工仅可下载本人的电子证明');
+          }
+        }
+
+        const pdfBuffer = await generateCertificatePdfBuffer(cert);
+        res.writeHead(200, {
+          'Content-Type': 'application/pdf',
+          'Content-Length': String(pdfBuffer.length),
+          'Content-Disposition': `inline; filename="${cert.cert_no}.pdf"`,
+          'Cache-Control': 'no-store',
+        });
+        res.end(pdfBuffer);
+      });
+
+      // ==================== 6.7 Recruiting Pipeline & Offer-to-Onboarding HITL ====================
+      reg('GET', '/api/hr/recruiting/openings', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const { rows } = await pool.query(`
+          SELECT o.*, d.dept_name, d.headcount_budget,
+                 (SELECT count(*)::int FROM hr_biz.employees e WHERE e.dept_code = o.dept_code AND e.status IN ('在职','试用期')) AS dept_active_count,
+                 (SELECT count(*)::int FROM hr_biz.candidates c WHERE c.opening_id = o.id) AS total_candidates,
+                 (SELECT count(*)::int FROM hr_biz.candidates c WHERE c.opening_id = o.id AND c.stage IN ('screening','interview','offer_pending')) AS active_candidates,
+                 (SELECT count(*)::int FROM hr_biz.candidates c WHERE c.opening_id = o.id AND c.stage = 'hired') AS hired_count
+          FROM hr_biz.job_openings o
+          LEFT JOIN hr_biz.departments d ON d.dept_code = o.dept_code
+          ORDER BY (CASE o.status WHEN 'open' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END), o.created_at DESC
+        `);
+        return ok(res, { items: rows });
+      });
+
+      reg('POST', '/api/hr/recruiting/openings', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const body = await readJsonBody(req);
+        const title = String(body.title || '').trim();
+        const deptCode = String(body.dept_code || 'ENG').trim();
+        if (!title) return fail(res, 422, '请输入招聘职位名称');
+        const id = `job_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
+        const { rows } = await pool.query(
+          `INSERT INTO hr_biz.job_openings
+           (id, dept_code, title, job_level, city, headcount, salary_range, hiring_manager, status, requirements)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'open',$9) RETURNING *`,
+          [
+            id,
+            deptCode,
+            title,
+            String(body.job_level || 'P6').trim(),
+            String(body.city || '北京').trim(),
+            Math.max(1, Number(body.headcount || 1)),
+            String(body.salary_range || '22K–32K').trim(),
+            String(body.hiring_manager || hrCtx.user.full_name || '').trim(),
+            String(body.requirements || '').trim(),
+          ],
+        );
+        await writeAuditLog(pool, {
+          projectId: hrCtx.projectId,
+          actorId: hrCtx.userId,
+          actorName: hrCtx.user.full_name || hrCtx.username,
+          actorRole: hrCtx.hrRole,
+          action: 'recruiting.opening.create',
+          targetType: 'job_opening',
+          targetId: id,
+          summary: `发布在招职位「${title}」（${deptCode} · ${rows[0].job_level} · 计划招 ${rows[0].headcount} 人）`,
+        });
+        return ok(res, rows[0], '招聘职位已发布', 201);
+      });
+
+      reg('PATCH', '/api/hr/recruiting/openings/:id', async (req, res, params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const body = await readJsonBody(req);
+        const status = ['open', 'paused', 'closed'].includes(body.status) ? body.status : null;
+        const headcount = body.headcount !== undefined ? Math.max(1, Number(body.headcount)) : null;
+        const { rows } = await pool.query(
+          `UPDATE hr_biz.job_openings
+           SET status = COALESCE($2, status),
+               headcount = COALESCE($3, headcount),
+               salary_range = COALESCE(NULLIF($4, ''), salary_range),
+               updated_at = now()
+           WHERE id = $1 RETURNING *`,
+          [params.id, status, headcount, String(body.salary_range || '')],
+        );
+        if (!rows.length) return fail(res, 404, '职位不存在');
+        return ok(res, rows[0], '职位状态已更新');
+      });
+
+      reg('GET', '/api/hr/recruiting/candidates', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const openingId = String(url.searchParams.get('opening_id') || '').trim();
+        const stage = String(url.searchParams.get('stage') || '').trim();
+        const q = String(url.searchParams.get('q') || '').trim();
+        const conds = [];
+        const vals = [];
+        if (openingId) {
+          vals.push(openingId);
+          conds.push(`c.opening_id = $${vals.length}`);
+        }
+        if (stage && stage !== 'all') {
+          vals.push(stage);
+          conds.push(`c.stage = $${vals.length}`);
+        }
+        if (q) {
+          vals.push(`%${q}%`);
+          const p = `$${vals.length}`;
+          conds.push(`(c.full_name ILIKE ${p} OR c.current_company ILIKE ${p} OR o.title ILIKE ${p} OR c.skills_json::text ILIKE ${p})`);
+        }
+        const whereSql = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+        const { rows } = await pool.query(
+          `SELECT c.*, o.title AS opening_title, o.dept_code, d.dept_name
+           FROM hr_biz.candidates c
+           LEFT JOIN hr_biz.job_openings o ON o.id = c.opening_id
+           LEFT JOIN hr_biz.departments d ON d.dept_code = o.dept_code
+           ${whereSql}
+           ORDER BY (CASE c.stage WHEN 'offer_pending' THEN 0 WHEN 'interview' THEN 1 WHEN 'screening' THEN 2 WHEN 'new' THEN 3 WHEN 'hired' THEN 4 ELSE 5 END), c.updated_at DESC
+           LIMIT 120`,
+          vals,
+        );
+        return ok(res, { items: rows.map(maskCandidateRow), total: rows.length });
+      });
+
+      reg('POST', '/api/hr/recruiting/candidates', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const ct = String(req.headers['content-type'] || '');
+        let extracted = null;
+        let openingId = '';
+        let source = '简历上传解析';
+
+        if (ct.includes('multipart/form-data')) {
+          const { filename, mimeType, buffer, fields } = await parseMultipartFile(req);
+          if (!buffer || !buffer.length) return fail(res, 422, '请上传有效的 PDF、Word、Markdown 或文本简历');
+          extracted = await parseResumeBuffer({ filename, buffer, mimeType });
+          openingId = String(fields.opening_id || '').trim();
+          source = String(fields.source || '简历上传解析').trim();
+          if (fields.full_name) extracted.full_name = fields.full_name.trim();
+        } else {
+          const body = await readJsonBody(req);
+          const fullName = String(body.full_name || '').trim();
+          if (!fullName) return fail(res, 422, '请输入候选人姓名');
+          extracted = {
+            full_name: fullName,
+            phone: String(body.phone || '').trim(),
+            email: String(body.email || '').trim(),
+            city: String(body.city || '北京').trim(),
+            education: String(body.education || '本科').trim(),
+            experience_years: Number(body.experience_years || 3) || 3,
+            current_company: String(body.current_company || '').trim(),
+            skills: Array.isArray(body.skills) ? body.skills : [],
+            resume_filename: String(body.resume_filename || '').trim(),
+            resume_text: String(body.resume_text || '').trim(),
+          };
+          openingId = String(body.opening_id || '').trim();
+          source = String(body.source || '手动录入').trim();
+        }
+
+        const id = `cand_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+        await pool.query(
+          `INSERT INTO hr_biz.candidates
+           (id, opening_id, full_name, phone, email, city, education, experience_years, current_company, skills_json, resume_filename, resume_text, stage, source)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,'new',$13)`,
+          [
+            id,
+            openingId || null,
+            extracted.full_name,
+            extracted.phone,
+            extracted.email,
+            extracted.city,
+            extracted.education,
+            extracted.experience_years,
+            extracted.current_company,
+            JSON.stringify(extracted.skills || []),
+            extracted.resume_filename || '',
+            extracted.resume_text || '',
+            source,
+          ],
+        );
+
+        const { rows } = await pool.query(
+          `SELECT c.*, o.title AS opening_title, o.dept_code, d.dept_name
+           FROM hr_biz.candidates c
+           LEFT JOIN hr_biz.job_openings o ON o.id = c.opening_id
+           LEFT JOIN hr_biz.departments d ON d.dept_code = o.dept_code
+           WHERE c.id = $1 LIMIT 1`,
+          [id],
+        );
+        await writeAuditLog(pool, {
+          projectId: hrCtx.projectId,
+          actorId: hrCtx.userId,
+          actorName: hrCtx.user.full_name || hrCtx.username,
+          actorRole: hrCtx.hrRole,
+          action: 'recruiting.candidate.create',
+          targetType: 'candidate',
+          targetId: id,
+          summary: `录入候选人「${extracted.full_name}」（来源：${source}${extracted.resume_filename ? `，已解析简历《${extracted.resume_filename}》` : ''}）`,
+        });
+        return ok(res, { ...maskCandidateRow(rows[0]), resume_text: rows[0]?.resume_text || '' }, '候选人简历已解析建档', 201);
+      });
+
+      reg('GET', '/api/hr/recruiting/candidates/:id', async (req, res, params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const { rows } = await pool.query(
+          `SELECT c.*, o.title AS opening_title, o.dept_code, o.job_level AS opening_level, o.salary_range AS opening_salary, o.hiring_manager, d.dept_name
+           FROM hr_biz.candidates c
+           LEFT JOIN hr_biz.job_openings o ON o.id = c.opening_id
+           LEFT JOIN hr_biz.departments d ON d.dept_code = o.dept_code
+           WHERE c.id = $1 LIMIT 1`,
+          [params.id],
+        );
+        if (!rows.length) return fail(res, 404, '候选人不存在');
+        const row = rows[0];
+        return ok(res, {
+          ...maskCandidateRow(row),
+          opening_level: row.opening_level || 'P6',
+          opening_salary: row.opening_salary || '',
+          hiring_manager: row.hiring_manager || '',
+          resume_text: row.resume_text || '',
+        });
+      });
+
+      reg('PATCH', '/api/hr/recruiting/candidates/:id/stage', async (req, res, params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const body = await readJsonBody(req);
+        const stage = String(body.stage || '').trim();
+        if (!CANDIDATE_STAGES.has(stage) || stage === 'hired') {
+          return fail(res, 422, '非法阶段（录用入职必须通过 Offer 审批台批准执行，禁止直接改为 hired）');
+        }
+        const { rows } = await pool.query(
+          `UPDATE hr_biz.candidates SET stage=$2, updated_at=now() WHERE id=$1 RETURNING *`,
+          [params.id, stage],
+        );
+        if (!rows.length) return fail(res, 404, '候选人不存在');
+        return ok(res, maskCandidateRow(rows[0]), '候选人阶段已更新');
+      });
+
+      reg('POST', '/api/hr/recruiting/candidates/:id/evaluations', async (req, res, params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const body = await readJsonBody(req);
+        const comment = String(body.comment || '').trim();
+        if (!comment) return fail(res, 422, '请输入面试评语');
+        const { rows } = await pool.query(`SELECT * FROM hr_biz.candidates WHERE id=$1 LIMIT 1`, [params.id]);
+        if (!rows.length) return fail(res, 404, '候选人不存在');
+        const evals = Array.isArray(rows[0].evaluations_json) ? [...rows[0].evaluations_json] : [];
+        const entry = {
+          id: `eval_${randomUUID().replace(/-/g, '').slice(0, 10)}`,
+          interviewer: String(body.interviewer || hrCtx.user.full_name || hrCtx.username).trim(),
+          round: String(body.round || `第 ${evals.length + 1} 轮面试`).trim(),
+          score: Math.min(5, Math.max(1, Number(body.score || 4))),
+          recommendation: ['强烈推荐', '推荐录用', '待定', '不推荐'].includes(body.recommendation) ? body.recommendation : '推荐录用',
+          comment,
+          created_at: new Date().toISOString(),
+        };
+        evals.unshift(entry);
+        const nextStage = rows[0].stage === 'new' || rows[0].stage === 'screening' ? 'interview' : rows[0].stage;
+        await pool.query(
+          `UPDATE hr_biz.candidates SET evaluations_json=$2::jsonb, stage=$3, updated_at=now() WHERE id=$1`,
+          [params.id, JSON.stringify(evals), nextStage],
+        );
+        return ok(res, { evaluation: entry, evaluations: evals, stage: nextStage }, '面试评价已记录', 201);
+      });
+
+      reg('POST', '/api/hr/recruiting/candidates/:id/propose-offer', async (req, res, params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const body = await readJsonBody(req);
+        const { rows } = await pool.query(
+          `SELECT c.*, o.title AS opening_title, o.dept_code AS opening_dept, o.job_level AS opening_level, o.hiring_manager
+           FROM hr_biz.candidates c
+           LEFT JOIN hr_biz.job_openings o ON o.id = c.opening_id
+           WHERE c.id = $1 LIMIT 1`,
+          [params.id],
+        );
+        const cand = rows[0];
+        if (!cand) return fail(res, 404, '候选人不存在');
+        if (cand.stage === 'hired') return fail(res, 409, `该候选人已录用建档（工号 ${cand.hired_emp_no}）`);
+
+        const payload = {
+          candidate_id: cand.id,
+          full_name: cand.full_name,
+          dept_code: String(body.dept_code || cand.opening_dept || 'ENG').trim(),
+          job_title: String(body.job_title || cand.opening_title || '工程师').trim(),
+          job_level: String(body.job_level || cand.opening_level || 'P6').trim(),
+          base_salary: Math.max(5000, Number(body.base_salary || 26000)),
+          city: String(body.city || cand.city || '北京').trim(),
+          manager_name: String(body.manager_name || cand.hiring_manager || '').trim(),
+          hire_date: String(body.hire_date || new Date(Date.now() + 14 * 86400 * 1000).toISOString().slice(0, 10)).slice(0, 10),
+        };
+
+        const created = await createPendingChangeRequest(pool, {
+          projectId: hrCtx.projectId,
+          requestType: 'hire_offer',
+          title: `录用 Offer 与入职建档 · ${cand.full_name}（${payload.job_title} ${payload.job_level}）`,
+          targetEmpNo: '',
+          requesterId: hrCtx.userId,
+          requesterName: hrCtx.user.full_name || hrCtx.username,
+          source: 'hr_recruiting',
+          reason: String(body.reason || `面试评估通过，申请向候选人 ${cand.full_name} 发放 Offer 并在批准后自动建档入职`).trim(),
+          payload,
+        });
+
+        await writeAuditLog(pool, {
+          projectId: hrCtx.projectId,
+          actorId: hrCtx.userId,
+          actorName: hrCtx.user.full_name || hrCtx.username,
+          actorRole: hrCtx.hrRole,
+          action: 'recruiting.offer.propose',
+          targetType: 'hr_change_request',
+          targetId: created.id,
+          summary: `为候选人「${cand.full_name}」发起录用 Offer 审批单（pending），批准后将自动写入试用期花名册`,
+          detail: { candidate_id: cand.id, dept_code: payload.dept_code, job_title: payload.job_title, job_level: payload.job_level },
+        });
+        return ok(res, { ...created, request_type_label: REQUEST_TYPE_META.hire_offer.label }, 'Offer 审批单已提交至变更审批台，批准后自动建档入职', 201);
+      });
+
       // ==================== 7. HR-Native Streamable HTTP MCP Server ====================
       const HR_MCP_INSTRUCTIONS =
         'NeiGong-HR 企业人力资源智能服务：支持通过静态分级令牌或内功台 ee_jwt 真实员工令牌调用。查询类工具均为只读且已自动脱敏；任何涉及人事写库或审批的变更必须通过 hr_propose_change（写入 pending 队列）与 hr_review_approval（人工复核后事务落库）完成。';
@@ -1573,6 +2131,31 @@ export function createHrDomainPlugin({ pool }) {
           },
         },
         {
+          name: 'hr_list_candidates',
+          requiredScope: 'ask_data',
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+          description: '查询 HR 在招职位编制情况与脱敏候选人漏斗（含面试轮次评语、技能标签与 Offer 审批状态）。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              stage: { type: 'string', enum: ['all', 'new', 'screening', 'interview', 'offer_pending', 'hired', 'rejected'], description: '按招聘阶段筛选' },
+              q: { type: 'string', description: '姓名、技能、职位或公司关键词' },
+            },
+          },
+        },
+        {
+          name: 'hr_list_my_certificates',
+          requiredScope: 'ask_doc',
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+          description: '查询已签发的正式电子在职/收入证明清单（含证明编号、防伪核验码与 PDF 下载路径；普通员工自动限定本人）。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              emp_no: { type: 'string', description: '员工工号（启用 ee_jwt 时普通员工自动限定本人）' },
+            },
+          },
+        },
+        {
           name: 'hr_propose_change',
           requiredScope: 'ask_doc',
           annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
@@ -1582,7 +2165,7 @@ export function createHrDomainPlugin({ pool }) {
             properties: {
               request_type: {
                 type: 'string',
-                enum: ['confirm_probation', 'transfer', 'salary_adjust', 'offboard', 'employment_cert', 'leave_request'],
+                enum: ['confirm_probation', 'transfer', 'salary_adjust', 'offboard', 'hire_offer', 'employment_cert', 'leave_request'],
                 description: '变更类型',
               },
               target_emp_no: { type: 'string', description: '目标员工工号（启用 ee_jwt 时普通员工自动绑定本人）' },
@@ -2057,17 +2640,72 @@ export function createHrDomainPlugin({ pool }) {
             }
             vals.push(limit);
             const { rows } = await pool.query(
-              `SELECT id, request_type, title, target_emp_no, target_emp_name, requester_name, source, reason, status, executed_summary, review_note, created_at, reviewed_at
+              `SELECT id, request_type, title, target_emp_no, target_emp_name, requester_name, source, reason, status, payload_json, executed_summary, review_note, created_at, reviewed_at
                FROM public.hr_change_requests
                WHERE ${conds.join(' AND ')}
                ORDER BY created_at DESC LIMIT $${vals.length}`,
               vals,
             );
-            const items = rows.map((r) => ({ ...r, request_type_label: REQUEST_TYPE_META[r.request_type]?.label || r.request_type }));
+            const items = rows.map((r) => ({
+              ...r,
+              cert_no: r.payload_json?.cert_no || '',
+              verify_code: r.payload_json?.verify_code || '',
+              pdf_url: r.payload_json?.pdf_url || '',
+              request_type_label: REQUEST_TYPE_META[r.request_type]?.label || r.request_type,
+            }));
             structured = { count: items.length, caller: callerSummary, items };
             textSummary = items.length
               ? `共查询到 ${items.length} 条自助办事申请记录。`
               : '暂无已提交的自助办事记录。';
+          } else if (toolName === 'hr_list_candidates') {
+            const st = String(args.stage || 'all').trim();
+            const q = String(args.q || '').trim();
+            const conds = [];
+            const vals = [];
+            if (st && st !== 'all') {
+              vals.push(st);
+              conds.push(`c.stage = $${vals.length}`);
+            }
+            if (q) {
+              vals.push(`%${q}%`);
+              const p = `$${vals.length}`;
+              conds.push(`(c.full_name ILIKE ${p} OR c.current_company ILIKE ${p} OR o.title ILIKE ${p} OR c.skills_json::text ILIKE ${p})`);
+            }
+            const whereSql = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+            const [openRes, candRes] = await Promise.all([
+              pool.query(`SELECT o.id, o.dept_code, d.dept_name, o.title, o.job_level, o.city, o.headcount, o.salary_range, o.status FROM hr_biz.job_openings o LEFT JOIN hr_biz.departments d ON d.dept_code=o.dept_code ORDER BY o.created_at DESC`),
+              pool.query(
+                `SELECT c.*, o.title AS opening_title, o.dept_code, d.dept_name
+                 FROM hr_biz.candidates c
+                 LEFT JOIN hr_biz.job_openings o ON o.id = c.opening_id
+                 LEFT JOIN hr_biz.departments d ON d.dept_code = o.dept_code
+                 ${whereSql}
+                 ORDER BY c.updated_at DESC LIMIT 40`,
+                vals,
+              ),
+            ]);
+            const candidates = candRes.rows.map(maskCandidateRow);
+            structured = { openings: openRes.rows, candidates, count: candidates.length, caller: callerSummary };
+            textSummary = `当前在招职位 ${openRes.rows.filter((o) => o.status === 'open').length} 个，匹配候选人 ${candidates.length} 位（联系方式已自动脱敏）。`;
+          } else if (toolName === 'hr_list_my_certificates') {
+            const isAdminScope = scopes.includes('ask_data');
+            const empFilter =
+              caller.authType === 'ee_jwt_user' && !isAdminScope
+                ? caller.boundEmpNo
+                : String(args.emp_no || (caller.boundEmpNo || '')).trim();
+            const { rows } = empFilter
+              ? await pool.query(
+                  `SELECT * FROM public.hr_certificates WHERE project_id=$1 AND emp_no=$2 ORDER BY issued_at DESC LIMIT 20`,
+                  [projectId, empFilter],
+                )
+              : isAdminScope
+                ? await pool.query(`SELECT * FROM public.hr_certificates WHERE project_id=$1 ORDER BY issued_at DESC LIMIT 20`, [projectId])
+                : { rows: [] };
+            const items = rows.map((r) => ({ ...r, pdf_url: `/api/hr/certificates/${r.cert_no}/pdf` }));
+            structured = { count: items.length, caller: callerSummary, items };
+            textSummary = items.length
+              ? `共查询到 ${items.length} 份已签发电子证明：` + items.map((c) => `${c.cert_no}（${c.purpose}，核验码 ${c.verify_code}）`).join('；')
+              : '暂无已签发的电子证明。';
           } else if (toolName === 'hr_propose_change') {
             const reqType = String(args.request_type || '').trim();
             const meta = REQUEST_TYPE_META[reqType];

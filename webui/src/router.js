@@ -6,6 +6,7 @@ import LoginView from './views/LoginView.vue';
 import CockpitView from './views/CockpitView.vue';
 import AssistantView from './views/AssistantView.vue';
 import RosterView from './views/RosterView.vue';
+import RecruitingView from './views/RecruitingView.vue';
 import PoliciesView from './views/PoliciesView.vue';
 import ApprovalsView from './views/ApprovalsView.vue';
 import McpStudioView from './views/McpStudioView.vue';
@@ -17,6 +18,7 @@ const routes = [
   { path: '/cockpit', name: 'cockpit', component: CockpitView, meta: { hrOnly: true, title: '人力驾驶舱' } },
   { path: '/assistant', name: 'assistant', component: AssistantView, meta: { hrOnly: true, title: '智能人事助手' } },
   { path: '/roster', name: 'roster', component: RosterView, meta: { hrOnly: true, title: '组织与花名册' } },
+  { path: '/recruiting', name: 'recruiting', component: RecruitingView, meta: { hrOnly: true, title: '招聘与录用' } },
   { path: '/policies', name: 'policies', component: PoliciesView, meta: { hrOnly: true, title: '人事制度库' } },
   { path: '/approvals', name: 'approvals', component: ApprovalsView, meta: { hrOnly: true, title: '变更审批台' } },
   { path: '/mcp', name: 'mcp', component: McpStudioView, meta: { hrOnly: true, title: 'MCP 与集成' } },

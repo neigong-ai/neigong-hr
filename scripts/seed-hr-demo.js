@@ -712,7 +712,103 @@ export async function seedHrDemo(databaseUrl = DEFAULT_DB_URL) {
       );
     }
 
-    console.log('[NeiGong-HR] Clean-room demo seed complete (星河数智科技 · 32 fictional employees · 4 KBs / 6 docs · 2 isolated MCPs).');
+    // 10. Seed Realistic Clean-Room Recruiting Openings, Candidates & Sample Verified Certificate
+    const openings = [
+      ['job_eng_platform', 'ENG', '高级平台后端工程师（Go / Node）', 'P7', '北京', 2, '30K–42K', '陈默', 'open', '熟悉分布式后端、PostgreSQL、MCP/Agent 协议与企业权限治理，5年以上研发经验。'],
+      ['job_prod_ai', 'PROD', '企业级 AI 产品经理', 'P6', '北京', 1, '24K–34K', '苏晴', 'open', '具备 B 端 SaaS 或企业效率工具产品设计经验，熟悉 RAG 与工作流编排。'],
+      ['job_fin_compliance', 'FIN', '高级法务与数据合规经理', 'P6', '北京', 1, '24K–32K', '许宁', 'open', '熟悉劳动法、个人信息保护法与企业内控审计，具备互联网或软件行业经验。'],
+    ];
+    for (const o of openings) {
+      await pool.query(
+        `INSERT INTO hr_biz.job_openings (id, dept_code, title, job_level, city, headcount, salary_range, hiring_manager, status, requirements)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (id) DO NOTHING`,
+        o,
+      );
+    }
+
+    const candidates = [
+      [
+        'cand_demo_01',
+        'job_eng_platform',
+        '沈砚舟',
+        '13910020101',
+        'shenyanzhou@example-cand.local',
+        '北京',
+        '硕士',
+        6.5,
+        '云脉智联科技',
+        ['Go', 'Node.js', 'PostgreSQL', 'Kubernetes', 'MCP'],
+        '沈砚舟_高级后端工程师简历.pdf',
+        '姓名：沈砚舟\n城市：北京\n学历：硕士（计算机科学）\n工作经验：6.5 年后端架构与企业网关研发经验\n技术栈：Go、Node.js、PostgreSQL、Redis、Kubernetes、MCP 协议。\n曾主导企业级统一身份网关与多租户权限体系建设。',
+        'interview',
+        '内推',
+        [
+          {
+            id: 'eval_demo_01',
+            interviewer: '陈默 · 研发中心负责人',
+            round: '技术终面',
+            score: 5,
+            recommendation: '强烈推荐',
+            comment: '分布式与安全鉴权功底扎实，对 JWT/JWKS 与多系统权限隔离理解透彻，建议直接发起 Offer 审批。',
+            created_at: new Date(Date.now() - 86400 * 1000).toISOString(),
+          },
+        ],
+      ],
+      [
+        'cand_demo_02',
+        'job_prod_ai',
+        '江疏影',
+        '13910020102',
+        'jiangsy@example-cand.local',
+        '上海',
+        '本科',
+        5.0,
+        '明途协作软件',
+        ['RAG', 'Agent', 'Figma', 'SQL'],
+        '江疏影_AI产品经理.pdf',
+        '姓名：江疏影\n城市：上海\n学历：本科\n工作经验：5 年企业协作与知识库产品经验\n熟悉 PageIndex 文档解析、多知识库权限隔离与企业审批流设计。',
+        'screening',
+        '社招直投',
+        [],
+      ],
+      [
+        'cand_demo_03',
+        'job_fin_compliance',
+        '陆明远',
+        '13910020103',
+        'lumy@example-cand.local',
+        '北京',
+        '硕士',
+        4.5,
+        '恒信合规咨询',
+        ['劳动法', '风控', '财务合规'],
+        '陆明远_合规经理简历.docx',
+        '姓名：陆明远\n城市：北京\n学历：法学硕士\n工作经验：4.5 年企业劳动合规、数据脱敏与审计内控经验。',
+        'new',
+        '猎头推荐',
+        [],
+      ],
+    ];
+    for (const c of candidates) {
+      await pool.query(
+        `INSERT INTO hr_biz.candidates
+         (id, opening_id, full_name, phone, email, city, education, experience_years, current_company, skills_json, resume_filename, resume_text, stage, source, evaluations_json)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15::jsonb)
+         ON CONFLICT (id) DO NOTHING`,
+        [...c.slice(0, 9), JSON.stringify(c[9]), c[10], c[11], c[12], c[13], JSON.stringify(c[14])],
+      );
+    }
+
+    await pool.query(
+      `INSERT INTO public.hr_certificates
+       (cert_no, verify_code, project_id, request_id, emp_no, full_name, dept_name, job_title, job_level, hire_date, id_card_masked, purpose, include_salary, salary_statement, company_name, issued_by)
+       VALUES
+       ('CERT-2026-DEMO02', 'VFY-7X4K-9M2Q', $1, 'hreq_demo_cert_hist_01', 'EMP002', '林致远', '研发中心', '资深后端工程师', 'P7', '2022-06-01', '110101********0022', '居住证积分办理', false, '', '星河数智科技有限公司', '林舒 · 人力总监')
+       ON CONFLICT (cert_no) DO NOTHING`,
+      [projectId],
+    );
+
+    console.log('[NeiGong-HR] Clean-room demo seed complete (星河数智科技 · 32 fictional employees · 4 KBs / 6 docs · 3 openings · 2 isolated MCPs).');
   } finally {
     await pool.end();
   }

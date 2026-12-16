@@ -65,8 +65,15 @@
               </div>
             </div>
 
-            <div v-if="item.executed_summary" class="exec-banner">
-              ✓ 执行结果：{{ item.executed_summary }}（审批人：{{ item.reviewer_name }}）
+            <div v-if="item.executed_summary" class="exec-banner" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+              <span>✓ 执行结果：{{ item.executed_summary }}（审批人：{{ item.reviewer_name }}）</span>
+              <button
+                v-if="item.payload_json?.cert_no"
+                class="ng-btn sm emerald"
+                @click="openCertPdf(item.payload_json.cert_no)"
+              >
+                查看正式 PDF
+              </button>
             </div>
             <div v-else-if="item.status === 'rejected'" class="reject-banner">
               已驳回：{{ item.review_note }}（审批人：{{ item.reviewer_name }}）
@@ -137,7 +144,7 @@
 <script setup>
 import { ref, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
-import { api } from '../api/client.js';
+import { api, getToken } from '../api/client.js';
 import { useHrStore } from '../stores/hr.js';
 
 const store = useHrStore();
@@ -155,8 +162,14 @@ function sourceLabel(src) {
   if (!src) return '工作台';
   if (src === 'employee_portal') return '员工自助门户';
   if (src === 'hr_assistant') return '智能人事助手';
+  if (src === 'hr_recruiting') return '招聘与录用';
+  if (src === 'neigong_ee_jwt') return '内功台实名保权';
   if (src === 'hr_web' || src === 'hr_roster') return 'HR 工作台';
   return src;
+}
+
+function openCertPdf(certNo) {
+  window.open(`/api/hr/certificates/${encodeURIComponent(certNo)}/pdf?token=${encodeURIComponent(getToken())}`, '_blank', 'noopener');
 }
 
 function payloadKeyLabel(k) {
@@ -168,6 +181,19 @@ function payloadKeyLabel(k) {
     new_job_title: '新岗位名称',
     new_manager_name: '新直属主管',
     new_salary: '拟定基本月薪',
+    candidate_id: '候选人编号',
+    full_name: '录用姓名',
+    dept_code: '入职部门',
+    job_title: '录用岗位',
+    job_level: '定级',
+    base_salary: '录用月薪',
+    city: '工作城市',
+    manager_name: '直属主管',
+    hire_date: '预计入职日',
+    hired_emp_no: '已分配工号',
+    cert_no: '证明编号',
+    verify_code: '防伪核验码',
+    pdf_url: 'PDF 下载路径',
     purpose: '证明用途',
     include_salary: '是否含薪资证明',
     leave_type: '假期类型',
