@@ -72,7 +72,7 @@
                 class="ng-btn sm emerald"
                 @click="openCertPdf(item.payload_json.cert_no)"
               >
-                查看正式 PDF
+                下载待盖章 PDF
               </button>
             </div>
             <div v-else-if="item.status === 'rejected'" class="reject-banner">
@@ -168,8 +168,27 @@ function sourceLabel(src) {
   return src;
 }
 
-function openCertPdf(certNo) {
-  window.open(`/api/hr/certificates/${encodeURIComponent(certNo)}/pdf?token=${encodeURIComponent(getToken())}`, '_blank', 'noopener');
+async function openCertPdf(certNo) {
+  try {
+    const res = await fetch(`/api/hr/certificates/${encodeURIComponent(certNo)}/pdf`, {
+      headers: { Authorization: `Bearer ${getToken()}` },
+    });
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson.message || `下载失败 (${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${certNo}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } catch (err) {
+    ElMessage.error(err.message);
+  }
 }
 
 function payloadKeyLabel(k) {

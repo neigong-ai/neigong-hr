@@ -854,13 +854,17 @@ async function executeApprovalDecision(pool, {
         empRow = eRows[0] || null;
       }
       const includeSalary = Boolean(payload.include_salary);
+      if (includeSalary && reviewerRole !== 'hr_admin' && reviewerRole !== 'ee_jwt_hr_admin' && reviewerRole !== 'mcp_hr_admin') {
+        throw Object.assign(new Error('权限不足：含薪酬信息的收入证明仅限 HR 系统管理员审批'), { status: 403 });
+      }
       const salaryStmt = includeSalary && empRow ? maskSalaryBand(empRow.base_salary) : '';
       const hireDate = empRow?.hire_date instanceof Date ? empRow.hire_date.toISOString().slice(0, 10) : String(empRow?.hire_date || '').slice(0, 10);
+      const expiresAtIso = new Date(Date.now() + 30 * 86400 * 1000).toISOString();
 
       await client.query(
         `INSERT INTO public.hr_certificates
-         (cert_no, verify_code, project_id, request_id, emp_no, full_name, dept_name, job_title, job_level, hire_date, id_card_masked, purpose, include_salary, salary_statement, company_name, issued_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'星河数智科技有限公司',$15)`,
+         (cert_no, verify_code, project_id, request_id, emp_no, full_name, dept_name, job_title, job_level, hire_date, id_card_masked, purpose, include_salary, salary_statement, company_name, issued_by, expires_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'星河数智科技有限公司',$15,$16)`,
         [
           certNo,
           verifyCode,
@@ -877,12 +881,14 @@ async function executeApprovalDecision(pool, {
           includeSalary,
           salaryStmt,
           reviewerName || '人力资源部',
+          expiresAtIso,
         ],
       );
       payload.cert_no = certNo;
       payload.verify_code = verifyCode;
+      payload.expires_at = expiresAtIso.slice(0, 10);
       payload.pdf_url = `/api/hr/certificates/${certNo}/pdf`;
-      executedSummary = `已签发电子证明 PDF 编号 ${certNo}（核验码：${verifyCode}，用途：${payload.purpose || '常规在职证明'}）`;
+      executedSummary = `已生成标准待盖章证明 PDF 编号 ${certNo}（有效期至 ${expiresAtIso.slice(0, 10)}，用途：${payload.purpose || '常规在职证明'}，请打印加盖实体公章或对接第三方 CA 签章）`;
     } else if (item.request_type === 'leave_request') {
       const days = Number(payload.days || 1);
       if (item.target_emp_no) {
@@ -1591,23 +1597,40 @@ export function createHrDomainPlugin({ pool }) {
         return ok(res, result, result.reachable ? `JWKS 公钥拉取成功（共 ${result.key_count} 把 RSA 公钥）` : (result.error || 'JWKS 连接失败'));
       });
 
-      // ==================== 6.6 Signed Electronic Certificates (PDF + Verification) ====================
+      // ==================== 6.6 Standard Printable HR Certificates (Strict Security & Lifecycle) ====================
       reg('GET', '/api/hr/certificates/verify', async (_req, res, _params, url) => {
         const certNo = String(url.searchParams.get('cert_no') || '').trim();
         const code = String(url.searchParams.get('code') || '').trim();
-        if (!certNo) return fail(res, 422, '请提供证明编号 cert_no');
+        // Security hardening: BOTH cert_no and verify_code are mandatory to prevent enumeration
+        if (!certNo || !code) {
+          return fail(res, 422, '必须同时提供证明编号（cert_no）与核验码（code）');
+        }
         const { rows } = await pool.query(
-          `SELECT cert_no, verify_code, full_name, dept_name, job_title, purpose, company_name, issued_by, issued_at
-           FROM public.hr_certificates WHERE cert_no = $1 LIMIT 1`,
+          `SELECT c.cert_no, c.verify_code, c.emp_no, c.full_name, c.dept_name, c.job_title, c.purpose,
+                  c.company_name, c.issued_by, c.issued_at, c.expires_at, c.revoked_at, c.revoked_reason,
+                  e.status AS emp_status
+           FROM public.hr_certificates c
+           LEFT JOIN hr_biz.employees e ON e.emp_no = c.emp_no
+           WHERE c.cert_no = $1 LIMIT 1`,
           [certNo],
         );
         const c = rows[0];
-        if (!c || (code && c.verify_code.toUpperCase() !== code.toUpperCase())) {
-          return ok(res, { valid: false, cert_no: certNo, message: '未查询到匹配的官方电子证明或核验码错误' });
+        if (!c || c.verify_code.toUpperCase() !== code.toUpperCase()) {
+          return ok(res, { valid: false, status: 'invalid', cert_no: certNo, message: '证明编号或核验码不匹配' });
+        }
+        if (c.revoked_at) {
+          return ok(res, { valid: false, status: 'revoked', cert_no: certNo, message: `该证明已作废（${c.revoked_reason || 'HR 撤销'}）` });
+        }
+        if (c.emp_status === '离职') {
+          return ok(res, { valid: false, status: 'resigned', cert_no: certNo, message: '该员工当前已离职，历史在职证明自动失效' });
+        }
+        if (c.expires_at && new Date(c.expires_at).getTime() < Date.now()) {
+          return ok(res, { valid: false, status: 'expired', cert_no: certNo, message: '该证明已超过 30 天有效期，请重新申请' });
         }
         const holderMasked = c.full_name.length <= 1 ? '*' : `${c.full_name[0]}${'*'.repeat(c.full_name.length - 1)}`;
         return ok(res, {
           valid: true,
+          status: 'active',
           cert_no: c.cert_no,
           company_name: c.company_name,
           holder_masked: holderMasked,
@@ -1616,17 +1639,28 @@ export function createHrDomainPlugin({ pool }) {
           purpose: c.purpose,
           issued_by: c.issued_by,
           issued_at: c.issued_at,
+          expires_at: c.expires_at,
         });
       });
 
       reg('GET', '/api/hr/certificates', async (req, res, _params, url) => {
         const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        const mapCert = (r) => {
+          const isRevoked = Boolean(r.revoked_at);
+          const isResigned = r.emp_status === '离职';
+          const isExpired = Boolean(r.expires_at && new Date(r.expires_at).getTime() < Date.now());
+          const status = isRevoked ? 'revoked' : isResigned ? 'resigned' : isExpired ? 'expired' : 'active';
+          return { ...r, status, pdf_url: `/api/hr/certificates/${r.cert_no}/pdf` };
+        };
         if (hrCtx.isHrManager) {
           const { rows } = await pool.query(
-            `SELECT * FROM public.hr_certificates WHERE project_id=$1 ORDER BY issued_at DESC LIMIT 100`,
+            `SELECT c.*, e.status AS emp_status
+             FROM public.hr_certificates c
+             LEFT JOIN hr_biz.employees e ON e.emp_no = c.emp_no
+             WHERE c.project_id=$1 ORDER BY c.issued_at DESC LIMIT 100`,
             [hrCtx.projectId],
           );
-          return ok(res, { items: rows.map((r) => ({ ...r, pdf_url: `/api/hr/certificates/${r.cert_no}/pdf` })) });
+          return ok(res, { items: rows.map(mapCert) });
         }
         const { rows: selfEmp } = await pool.query(
           `SELECT emp_no FROM hr_biz.employees WHERE lower(username)=lower($1) OR lower(email)=lower($2) LIMIT 1`,
@@ -1635,23 +1669,54 @@ export function createHrDomainPlugin({ pool }) {
         const myEmpNo = selfEmp[0]?.emp_no || '';
         const { rows } = myEmpNo
           ? await pool.query(
-              `SELECT * FROM public.hr_certificates WHERE project_id=$1 AND emp_no=$2 ORDER BY issued_at DESC LIMIT 50`,
+              `SELECT c.*, e.status AS emp_status
+               FROM public.hr_certificates c
+               LEFT JOIN hr_biz.employees e ON e.emp_no = c.emp_no
+               WHERE c.project_id=$1 AND c.emp_no=$2 ORDER BY c.issued_at DESC LIMIT 50`,
               [hrCtx.projectId, myEmpNo],
             )
           : { rows: [] };
-        return ok(res, { items: rows.map((r) => ({ ...r, pdf_url: `/api/hr/certificates/${r.cert_no}/pdf` })) });
+        return ok(res, { items: rows.map(mapCert) });
+      });
+
+      reg('POST', '/api/hr/certificates/:certNo/revoke', async (req, res, params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const body = await readJsonBody(req);
+        const reason = String(body.reason || 'HR 手动作废').trim();
+        const { rows } = await pool.query(
+          `UPDATE public.hr_certificates
+           SET revoked_at = now(), revoked_reason = $2
+           WHERE cert_no = $1 AND project_id = $3 AND revoked_at IS NULL
+           RETURNING *`,
+          [params.certNo, reason, hrCtx.projectId],
+        );
+        if (!rows.length) return fail(res, 404, '未找到有效的证明档案或已作废');
+        await writeAuditLog(pool, {
+          projectId: hrCtx.projectId,
+          actorId: hrCtx.userId,
+          actorName: hrCtx.user.full_name || hrCtx.username,
+          actorRole: hrCtx.hrRole,
+          action: 'certificate.revoke',
+          targetType: 'hr_certificate',
+          targetId: params.certNo,
+          summary: `作废证明档案 ${params.certNo}（原因：${reason}）`,
+        });
+        return ok(res, rows[0], '证明已作废');
       });
 
       reg('GET', '/api/hr/certificates/:certNo/pdf', async (req, res, params, url) => {
-        const qToken = String(url.searchParams.get('token') || '').trim();
-        const headers = qToken && !req.headers.authorization ? { ...req.headers, authorization: `Bearer ${qToken}` } : req.headers;
-        const hrCtx = await resolveHrContext(pool, ctx.identity, headers, url.searchParams.get('project_id'));
+        // Security hardening: NEVER accept JWT in URL query string (?token=...) — require Authorization header strictly!
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
         const { rows } = await pool.query(
-          `SELECT * FROM public.hr_certificates WHERE cert_no=$1 LIMIT 1`,
+          `SELECT c.*, e.status AS emp_status
+           FROM public.hr_certificates c
+           LEFT JOIN hr_biz.employees e ON e.emp_no = c.emp_no
+           WHERE c.cert_no=$1 LIMIT 1`,
           [params.certNo],
         );
         const cert = rows[0];
-        if (!cert) return fail(res, 404, '电子证明不存在');
+        if (!cert) return fail(res, 404, '证明档案不存在');
 
         if (!hrCtx.isHrManager) {
           const { rows: selfEmp } = await pool.query(
@@ -1660,15 +1725,36 @@ export function createHrDomainPlugin({ pool }) {
           );
           const myEmpNo = selfEmp[0]?.emp_no || '';
           if (!myEmpNo || cert.emp_no !== myEmpNo) {
-            return fail(res, 403, '权限不足：普通员工仅可下载本人的电子证明');
+            return fail(res, 403, '权限不足：普通员工仅可下载本人的在职证明');
           }
         }
 
+        if (cert.revoked_at) {
+          return fail(res, 410, `该证明已作废（${cert.revoked_reason || 'HR 撤销'}），禁止下载`);
+        }
+        if (cert.emp_status === '离职') {
+          return fail(res, 410, '该员工已离职，历史在职证明自动失效，禁止下载');
+        }
+        if (cert.expires_at && new Date(cert.expires_at).getTime() < Date.now()) {
+          return fail(res, 410, '该证明已超过 30 天有效期，请重新发起申请');
+        }
+
         const pdfBuffer = await generateCertificatePdfBuffer(cert);
+        await writeAuditLog(pool, {
+          projectId: hrCtx.projectId,
+          actorId: hrCtx.userId,
+          actorName: hrCtx.user.full_name || hrCtx.username,
+          actorRole: hrCtx.hrRole,
+          action: 'certificate.download',
+          targetType: 'hr_certificate',
+          targetId: cert.cert_no,
+          summary: `下载标准待盖章证明 PDF（${cert.cert_no} · 持有人 ${cert.full_name} · 用途 ${cert.purpose}）`,
+        });
+
         res.writeHead(200, {
           'Content-Type': 'application/pdf',
           'Content-Length': String(pdfBuffer.length),
-          'Content-Disposition': `inline; filename="${cert.cert_no}.pdf"`,
+          'Content-Disposition': `attachment; filename="${cert.cert_no}.pdf"`,
           'Cache-Control': 'no-store',
         });
         res.end(pdfBuffer);

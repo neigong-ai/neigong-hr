@@ -626,12 +626,17 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
       );
       assert.equal(audRows[0]?.actor_name, '林舒');
 
-      // 10. Real Signed Electronic Certificate PDF Generation, Download & Anti-Forgery Verification
+      // 10. Hardened Standard Printable Certificate PDF (NO query token, mandatory dual-factor verify, audit & revocation)
       const issuedCertNo = hrDirReview.json.result.structuredContent.payload_json?.cert_no;
       const issuedVerifyCode = hrDirReview.json.result.structuredContent.payload_json?.verify_code;
       assert.ok(issuedCertNo && issuedCertNo.startsWith('CERT-'), 'Approving employment_cert must issue real cert_no');
       assert.ok(issuedVerifyCode && issuedVerifyCode.startsWith('VFY-'), 'Approving employment_cert must issue real verify_code');
 
+      // Security check 1: ?token= in URL query MUST be rejected (401)!
+      const queryTokRes = await fetch(`${baseUrl}/api/hr/certificates/${issuedCertNo}/pdf?token=${encodeURIComponent(empToken)}`);
+      assert.equal(queryTokRes.status, 401, 'JWT in URL query string MUST be rejected');
+
+      // Security check 2: Authenticated Authorization header download succeeds & writes audit log
       const pdfRes = await fetch(`${baseUrl}/api/hr/certificates/${issuedCertNo}/pdf`, {
         headers: { Authorization: `Bearer ${empToken}` },
       });
@@ -641,6 +646,16 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
       assert.ok(pdfBuf.subarray(0, 5).toString() === '%PDF-', 'Downloaded certificate must be a real PDF binary');
       assert.ok(pdfBuf.length > 5000, `Expected real embedded-font PDF (>5KB), got ${pdfBuf.length} bytes`);
 
+      const { rows: dlAud } = await pool.query(
+        `SELECT action FROM public.hr_audit_logs WHERE target_id=$1 AND action='certificate.download' LIMIT 1`,
+        [issuedCertNo],
+      );
+      assert.equal(dlAud.length, 1, 'Certificate PDF download must be audit logged');
+
+      // Security check 3: verify WITHOUT code MUST fail (422) — zero enumeration!
+      const verifyNoCode = await apiJson(baseUrl, `/api/hr/certificates/verify?cert_no=${issuedCertNo}`);
+      assert.equal(verifyNoCode.status, 422, 'verify without code must be rejected to prevent enumeration');
+
       const verifyOk = await apiJson(baseUrl, `/api/hr/certificates/verify?cert_no=${issuedCertNo}&code=${issuedVerifyCode}`);
       assert.equal(verifyOk.status, 200);
       assert.equal(verifyOk.json.data.valid, true);
@@ -648,6 +663,21 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
 
       const verifyBad = await apiJson(baseUrl, `/api/hr/certificates/verify?cert_no=${issuedCertNo}&code=WRONG-CODE`);
       assert.equal(verifyBad.json.data.valid, false);
+
+      // Security check 4: HR revoking certificate immediately blocks both verify and PDF download (410 Gone)
+      const revokeRes = await apiJson(baseUrl, `/api/hr/certificates/${issuedCertNo}/revoke`, {
+        method: 'POST',
+        token: adminToken,
+        body: { reason: '测试作废' },
+      });
+      assert.equal(revokeRes.status, 200);
+      const verifyAfterRevoke = await apiJson(baseUrl, `/api/hr/certificates/verify?cert_no=${issuedCertNo}&code=${issuedVerifyCode}`);
+      assert.equal(verifyAfterRevoke.json.data.valid, false);
+      assert.equal(verifyAfterRevoke.json.data.status, 'revoked');
+      const pdfAfterRevoke = await fetch(`${baseUrl}/api/hr/certificates/${issuedCertNo}/pdf`, {
+        headers: { Authorization: `Bearer ${empToken}` },
+      });
+      assert.equal(pdfAfterRevoke.status, 410);
 
       // 11. Real Recruiting Pipeline -> Resume Upload Extraction -> Interview Eval -> Offer HITL -> Auto Probation Onboarding
       const empRecruitDenied = await apiJson(baseUrl, '/api/hr/recruiting/candidates', { token: empToken });

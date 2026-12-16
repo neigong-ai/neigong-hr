@@ -208,24 +208,34 @@
           <div class="ng-card" style="margin-top:16px">
             <div class="ng-card-head">
               <div>
-                <h2 class="ng-card-title">我的正式电子证明（PDF 签章）</h2>
-                <p class="ng-card-sub">HR 批准后自动签发，支持直接下载 PDF 与防伪核验</p>
+                <h2 class="ng-card-title">我的标准证明底稿（待盖章 PDF）</h2>
+                <p class="ng-card-sub">HR 批准后自动套版生成，30 天内有效；对外使用须加盖实体公章或合规第三方 CA 电子签章</p>
               </div>
               <button class="ng-btn sm" @click="loadMyCertificates">刷新</button>
             </div>
             <div v-if="!myCerts.length" class="ng-card-body" style="color:var(--hr-text-muted);font-size:13px">
-              暂无已签发电子证明，可点击顶部「开具在职证明」发起申请。
+              暂无已批准的证明底稿，可点击顶部「申请在职 / 收入证明」发起申请。
             </div>
             <div v-for="c in myCerts" :key="c.cert_no" class="ng-list-row">
               <div>
-                <div style="font-size:13.5px;font-weight:600">{{ c.cert_no }} · {{ c.purpose }}</div>
+                <div style="font-size:13.5px;font-weight:600">
+                  {{ c.cert_no }} · {{ c.purpose }}
+                  <span v-if="c.status && c.status !== 'active'" class="ng-chip red" style="margin-left:6px">
+                    {{ c.status === 'revoked' ? '已作废' : c.status === 'resigned' ? '离职失效' : '已过期' }}
+                  </span>
+                </div>
                 <div style="font-size:12px;color:var(--hr-text-muted);margin-top:3px">
-                  核验码：<code>{{ c.verify_code }}</code> · 签发人：{{ c.issued_by }}
+                  有效期至：{{ String(c.expires_at || '').slice(0, 10) || '30日内' }} · 复核人：{{ c.issued_by }}
                 </div>
               </div>
               <div style="display:flex;gap:6px;flex-shrink:0">
-                <button class="ng-btn sm" @click="verifyCert(c)">核验</button>
-                <button class="ng-btn sm emerald" @click="downloadCertPdf(c.cert_no)">下载 PDF</button>
+                <button
+                  class="ng-btn sm emerald"
+                  :disabled="c.status && c.status !== 'active'"
+                  @click="downloadCertPdf(c.cert_no)"
+                >
+                  下载待盖章 PDF
+                </button>
               </div>
             </div>
           </div>
@@ -455,19 +465,24 @@ async function loadMyCertificates() {
   myCerts.value = res.items || [];
 }
 
-function downloadCertPdf(certNo) {
-  const tok = getToken();
-  window.open(`/api/hr/certificates/${encodeURIComponent(certNo)}/pdf?token=${encodeURIComponent(tok)}`, '_blank', 'noopener');
-}
-
-async function verifyCert(cert) {
+async function downloadCertPdf(certNo) {
   try {
-    const res = await api.get(`/api/hr/certificates/verify?cert_no=${encodeURIComponent(cert.cert_no)}&code=${encodeURIComponent(cert.verify_code)}`);
-    if (res.valid) {
-      ElMessage.success(`核验通过：${res.company_name} 签发给 ${res.holder_masked}（${res.purpose}）`);
-    } else {
-      ElMessage.error(res.message || '核验失败');
+    const res = await fetch(`/api/hr/certificates/${encodeURIComponent(certNo)}/pdf`, {
+      headers: { Authorization: `Bearer ${getToken()}` },
+    });
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson.message || `下载失败 (${res.status})`);
     }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${certNo}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
   } catch (err) {
     ElMessage.error(err.message);
   }

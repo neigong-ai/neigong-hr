@@ -123,8 +123,14 @@ CREATE TABLE IF NOT EXISTS public.hr_certificates (
   salary_statement TEXT NOT NULL DEFAULT '',
   company_name TEXT NOT NULL DEFAULT '星河数智科技有限公司',
   issued_by TEXT NOT NULL DEFAULT '',
-  issued_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  issued_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL DEFAULT (now() + interval '30 days'),
+  revoked_at TIMESTAMPTZ,
+  revoked_reason TEXT NOT NULL DEFAULT ''
 );
+ALTER TABLE public.hr_certificates ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ NOT NULL DEFAULT (now() + interval '30 days');
+ALTER TABLE public.hr_certificates ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMPTZ;
+ALTER TABLE public.hr_certificates ADD COLUMN IF NOT EXISTS revoked_reason TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS hr_biz.job_openings (
   id TEXT PRIMARY KEY,
