@@ -91,6 +91,7 @@ export async function loadOrgSyncConfig(pool, { includeSecret = false } = {}) {
     has_password: Boolean(decryptedPwd),
     ...(includeSecret ? { admin_password: decryptedPwd } : {}),
     auto_disable_resigned: raw.auto_disable_resigned !== false,
+    auto_sync_on_approval: raw.auto_sync_on_approval !== false,
     default_init_password: String(raw.default_init_password || 'Xinghe@NeiGong2026!').trim(),
     last_sync_summary: raw.last_sync_summary || null,
   };
@@ -108,6 +109,8 @@ export async function saveOrgSyncConfig(pool, patch) {
     admin_password_enc: nextPwd ? encryptSecret(nextPwd) : '',
     auto_disable_resigned:
       typeof patch.auto_disable_resigned === 'boolean' ? patch.auto_disable_resigned : current.auto_disable_resigned,
+    auto_sync_on_approval:
+      typeof patch.auto_sync_on_approval === 'boolean' ? patch.auto_sync_on_approval : current.auto_sync_on_approval,
     default_init_password: String(patch.default_init_password ?? current.default_init_password ?? 'Xinghe@NeiGong2026!').trim(),
     last_sync_summary: patch.last_sync_summary !== undefined ? patch.last_sync_summary : current.last_sync_summary,
   };

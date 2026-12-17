@@ -64,12 +64,15 @@
                 <el-input v-model="orgSyncForm.admin_password" type="password" show-password placeholder="输入密码（AES-256-GCM 加密存储）" />
               </el-form-item>
             </div>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px">
               <el-form-item label="新开通账号初始密码">
                 <el-input v-model="orgSyncForm.default_init_password" placeholder="Xinghe@NeiGong2026!" />
               </el-form-item>
               <el-form-item label="离职人员自动停用内功台账号">
                 <el-switch v-model="orgSyncForm.auto_disable_resigned" active-text="离职即停用（推荐）" />
+              </el-form-item>
+              <el-form-item label="审批批准后自动联动同步（Rippling 模式）">
+                <el-switch v-model="orgSyncForm.auto_sync_on_approval" active-text="入/调/离批准即自动同步" />
               </el-form-item>
             </div>
             <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px">
@@ -193,6 +196,7 @@ const orgSyncForm = ref({
   admin_password: '',
   has_password: false,
   auto_disable_resigned: true,
+  auto_sync_on_approval: true,
   default_init_password: 'Xinghe@NeiGong2026!',
 });
 const savingSync = ref(false);

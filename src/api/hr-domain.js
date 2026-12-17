@@ -931,9 +931,41 @@ async function executeApprovalDecision(pool, {
     );
 
     await client.query('COMMIT');
+
+    // Rippling-grade event-driven HR -> IT auto-sync (post-commit, non-blocking failure)
+    let autoOrgSync = null;
+    if (['offboard', 'hire_offer', 'transfer', 'confirm_probation'].includes(item.request_type)) {
+      try {
+        const syncCfg = await loadOrgSyncConfig(pool, { includeSecret: true });
+        if (syncCfg.auto_sync_on_approval !== false && syncCfg.dsh_url && syncCfg.admin_password) {
+          autoOrgSync = await syncOrgToDshNeiGong({ pool, config: syncCfg, dryRun: false });
+          await saveOrgSyncConfig(pool, { last_sync_summary: autoOrgSync });
+          await writeAuditLog(pool, {
+            projectId,
+            actorId: reviewerId || '',
+            actorName: reviewerName || 'HR 审批人',
+            actorRole: reviewerRole || 'hr_admin',
+            action: 'org_sync.auto_on_approval',
+            targetType: 'dsh_neigong',
+            targetId: item.id,
+            summary: `审批「${item.title}」后自动同步至内功台：新开 ${autoOrgSync.users_created} / 更新 ${autoOrgSync.users_updated} / 离职停用 ${autoOrgSync.users_disabled}`,
+            detail: { request_type: item.request_type, target_emp_no: resolvedTargetEmpNo, summary: autoOrgSync },
+          });
+        }
+      } catch (syncErr) {
+        autoOrgSync = { ok: false, error: syncErr?.message || String(syncErr) };
+      }
+    }
+
     return {
-      record: { ...updatedRows[0], request_type_label: REQUEST_TYPE_META[item.request_type]?.label || item.request_type },
-      message: executedSummary,
+      record: {
+        ...updatedRows[0],
+        request_type_label: REQUEST_TYPE_META[item.request_type]?.label || item.request_type,
+        ...(autoOrgSync ? { auto_org_sync: autoOrgSync } : {}),
+      },
+      message: autoOrgSync && !autoOrgSync.error
+        ? `${executedSummary}（已自动联动同步内功台组织与账号状态）`
+        : executedSummary,
     };
   } catch (err) {
     await client.query('ROLLBACK');

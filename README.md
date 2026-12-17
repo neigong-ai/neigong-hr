@@ -7,7 +7,7 @@
 [![License](https://img.shields.io/badge/License-Apache--2.0-059669.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A522-0f172a.svg)](https://nodejs.org)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4f46e5.svg)](https://www.postgresql.org)
-[![Protocol](https://img.shields.io/badge/MCP-13%20Tools%20Dual--Scope-059669.svg)](#4-标准-hr-mcp-工具矩阵13-个工具--双通道物理隔离)
+[![Protocol](https://img.shields.io/badge/MCP-19%20Tools%20ee__jwt%20%2B%20Dual--Scope-059669.svg)](#4-标准-hr-mcp-工具矩阵19-个工具--实名保权与双通道隔离)
 [![NeiGong Plugin](https://img.shields.io/badge/NeiGong%20App-@dsh--neigong%2Fhr--app-0f172a.svg)](./neigong-app/README.md)
 
 简体中文 | [English](./README_EN.md) | [结构化文档中心（01–09）](./docs/README.md)
@@ -22,8 +22,8 @@
 
 | 归属层 | 定位与交付形态 | 负责的核心能力 |
 | :--- | :--- | :--- |
-| **基础层：`NeiGong-HR` 独立服务**<br>（本仓库根目录，`:8095`） | **HR 资产治理后台 + 双通道 MCP 服务端**<br>（可独立运行，亦支持对接远端 [NeiGong-Data](https://github.com/neigong-ai/neigong-data)） | • 人事主库（`hr_biz.*`）与 CSV/Excel 批量花名册导入<br>• 字段级 PII 脱敏策略（手机号/证件号/月薪仅聚合禁明细）<br>• **多知识库运营**：按专题建库、多格式原件解析与分段、独立配置 **`全员可见`** 与 **`仅 HR 内部可见`**<br>• 写前人工审批状态机（Human-in-the-Loop）与不可篡改审计日志<br>• 大模型接入与 **13 工具标准 Streamable HTTP MCP Server** |
-| **应用层：`@dsh-neigong/hr-app`**<br>（[neigong-app/](./neigong-app/README.md)，标准 `npm pack` 插件） | **内功台（DSH-NeiGong）原生自适应应用**<br>（纯 MCP 协议驱动 · 零端侧凭据） | • 自动从内功台宿主 `ctx.tools` 发现当前员工获批的 `NeiGong-HR` MCP 连接，原生适配亮/暗双主题<br>• **按授权能力自动分身（Adaptive UI）**：<br>  — 普通员工/新人自动呈现「新人入职答疑 + 多知识库制度问答 + 在线办事与进度」<br>  — HR 部门成员在同一应用内自动解锁「经营驾驶舱 + 脱敏花名册 + 写前人工审批台」<br>• 支持原生对话框 **`/hr`** 斜杠命令与自然对话 MCP 工具富卡片渲染 |
+| **基础层：`NeiGong-HR` 独立服务**<br>（本仓库根目录，`:8095`） | **AI-Native HR 治理后台 + 19 工具 MCP 服务端**<br>（可独立运行，亦支持对接远端 [NeiGong-Data](https://github.com/neigong-ai/neigong-data)） | • **组织花名册、可视化组织架构树（Org Chart）与员工 360° 全景档案**：基于考勤/绩效事实自动生成评语草稿，全站 `⌘K` 全局快搜，敏感字段全链路脱敏<br>• **招聘录用、外部打卡对接与保密电子工资条**：简历自动解析与 Offer 审批转入职、飞书/钉钉/企微/Excel 外部打卡汇总、Zero-IDOR 本人保密工资条 PDF、标准待盖章在职证明 PDF<br>• **绩效考核周期与强制分布校准**：S/A/B+/B/C 实时超配预警、未发布前严格防偷窥、管理员一键原子发布同步花名册<br>• **多知识库物理隔离 + 写前人工审批状态机（HITL） + Rippling 级 HR-IT 联动**：支持审批批准后自动同步部门与离职停用状态至内功台<br>• **19 工具标准 Streamable HTTP MCP Server**（支持内功台 RS256 JWKS `ee_jwt` 实名保权、离职秒级熔断与静态令牌双模式） |
+| **应用层：`@dsh-neigong/hr-app`**<br>（[neigong-app/](./neigong-app/README.md)，标准 `npm pack` 插件） | **内功台（DSH-NeiGong）原生自适应应用**<br>（纯 MCP 协议驱动 · 零端侧凭据） | • 自动从内功台宿主 `ctx.tools` 发现当前员工获批的 `NeiGong-HR` 全部 19 项 MCP 能力，原生适配亮/暗双主题<br>• **按授权能力自动分身（Adaptive UI）**：<br>  — 普通员工/新人自动呈现「新人答疑 + 多知识库制度问答 + 在线办事 + 我的考勤与保密工资条 + 我的绩效」<br>  — HR 部门成员在同一应用内自动解锁「经营驾驶舱 + 脱敏花名册 + 写前人工审批台 + 绩效强制分布校准」<br>• 支持原生对话框 **`/hr`** 斜杠命令与自然对话 MCP 工具富卡片渲染 |
 
 ---
 
@@ -49,32 +49,42 @@
 | :---: | :---: |
 | ![多知识库管理](./docs/screenshots/hr-policies.png) | ![人力经营驾驶舱](./docs/screenshots/hr-cockpit.png) |
 
-| 变更审批台（写前人工复核 + 前后快照对比 + 事务落库审计） | 独立员工自助门户与新人答疑专区（`/portal`） |
+| 变更审批台（写前人工复核 + 前后快照对比 + 事务落库审计） | 独立员工自助门户：保密工资条与外部同步考勤（`/portal`） |
 | :---: | :---: |
-| ![变更审批台](./docs/screenshots/hr-approvals.png) | ![员工自助门户](./docs/screenshots/hr-portal.png) |
+| ![变更审批台](./docs/screenshots/hr-approvals.png) | ![员工保密工资条与考勤](./docs/screenshots/hr-portal-payslip.png) |
+
+| 可视化组织架构树（Org Chart）+ 员工 360° 全景抽屉 + `⌘K` 全局快搜 | 绩效考核周期与 S/A/B+/B/C 强制分布配额校准台（`/performance`） |
+| :---: | :---: |
+| ![组织架构树](./docs/screenshots/hr-org-chart.png) | ![绩效强制分布校准台](./docs/screenshots/hr-performance.png) |
 
 ---
 
-## 4. 标准 HR MCP 工具矩阵（13 个工具 · 双通道物理隔离）
+## 4. 标准 HR MCP 工具矩阵（19 个工具 · 实名保权与双通道隔离）
 
-端点：`POST /api/hr/mcp/v1`（MCP `2025-03-26` Streamable HTTP JSON-RPC 2.0）。
-**制度问答、新人答疑与在线办事 100% 走标准 MCP，知识库路由与权限边界完全透明：**
+端点：`POST /api/hr/mcp/v1`（MCP `2025-03-26` Streamable HTTP JSON-RPC 2.0，全量标注 `annotations.readOnlyHint`：**16 只读 / 3 写前人工二次确认**）。
+**支持内功台 `ee_jwt`（RS256 JWKS 实名保权、离职员工秒级熔断、Zero-IDOR 强制绑定本人）与静态分层令牌双鉴权模式：**
 
 | 通道与示范令牌 | MCP 工具名 | 对接知识库 / 数据源 | 安全与权限边界 |
 | :--- | :--- | :--- | :--- |
-| **全员通道**<br>`ngk_hr_employee_2026`<br>（7 个工具） | `hr_list_knowledge_bases` | 知识库元数据 | **仅返回 `all_employees` 库（3 个）**，物理隐藏 `仅 HR 内部可见` 库 |
+| **全员通道 / 普通员工 `ee_jwt`**<br>`ngk_hr_employee_2026`<br>（11 个工具） | `hr_list_knowledge_bases` | 知识库元数据 | **仅返回 `all_employees` 库（3 个）**，物理隐藏 `仅 HR 内部可见` 库 |
 | | `hr_onboarding_checklist` | `public.hr_onboarding_progress` | 读取/保存新员工 6 步入职通关清单进度与 8 大高频 FAQ |
 | | `hr_onboarding_qa` | **显式锁定 `kb_hr_onboarding`**<br>（《新人入职与答疑手册》） | 专库专答（报到材料、工牌/VPN、导师制、试用期），带文档与页码角标 |
 | | `hr_ask_policy` | 可传 `kb_id` 指定单库，或不传自动在 **3 个全员库** 路由 | 自动标注「命中知识库名 + 页码」；传入 `kb_hr_internal_sop` 返回 **`-32003`** |
 | | `hr_search_policies` | 全员可见知识库混合检索 | BM25 + 向量 + 目录树 RRF 检索；自动隔离 HR 内部库 |
-| | `hr_propose_change` | `public.hr_change_requests` | 全员令牌 **仅允许 `employment_cert`（在职证明）与 `leave_request`（休假）**，写入 `pending` 队列；尝试发起转正/调薪返回 **`-32003`** |
-| | `hr_list_my_requests` | `public.hr_change_requests` | 仅返回本人提交的自助证明/休假进度与签发编号 |
-| **HR 专属通道**<br>`ngk_hr_admin_2026`<br>（全部 13 个工具） | `hr_cockpit_summary` | `hr_biz.*` 实时聚合 | 在岗人数、编制执行率、出勤加班、各部门满编/缺编、试用期与合同预警 |
+| | `hr_propose_change` | `public.hr_change_requests` | 写工具（`readOnlyHint=false`）；普通员工 **仅允许 `employment_cert` 与 `leave_request`**，写入 `pending` 队列，绝不直接改库 |
+| | `hr_list_my_requests` | `public.hr_change_requests` | 仅返回本人提交的自助证明/休假进度与签发编号（Zero-IDOR） |
+| | `hr_list_my_certificates` | `public.hr_certificates` | 查询本人已批准的标准待盖章在职/收入证明清单与有效期（Zero-IDOR） |
+| | `hr_my_attendance` | `hr_biz.attendance_monthly` | 查询本人来自飞书/钉钉/企微同步的月度考勤与加班汇总（Zero-IDOR） |
+| | `hr_my_payslip` | `hr_biz.payroll_slips` | 仅返回本人已正式发放的保密月度工资条明细（草稿不可见，强 Zero-IDOR） |
+| | `hr_my_performance` | `hr_biz.perf_reviews` | 查询本人考核自评状态与已发布绩效结果（未发布周期自动屏蔽校准等级） |
+| **HR 专属通道 / HR 管理员 `ee_jwt`**<br>`ngk_hr_admin_2026`<br>（全部 19 个工具） | `hr_cockpit_summary` | `hr_biz.*` 实时聚合 | 在岗人数、编制执行率、出勤加班、各部门满编/缺编、试用期与合同预警 |
 | | `hr_ask_hybrid` | 只读 NL2SQL + 全部 4 个知识库 | 并行执行组织问数（自动脱敏）与含 HR 内部指引的制度溯源 |
 | | `hr_ask_data` | `hr_biz.*` 只读语义问数 | 手机号、证件号、基本月薪全链路强制脱敏 |
 | | `hr_list_roster` | `hr_biz.employees` | 脱敏花名册条件筛选（仅返回掩码手机号、证件号与薪酬区间） |
+| | `hr_list_candidates` | `hr_biz.job_openings` + `candidates` | 查询在招职位编制与脱敏候选人面试漏斗、评语与 Offer 审批状态 |
+| | `hr_perf_calibration_summary` | `hr_biz.perf_cycles` + `perf_reviews` | 查询考核周期 S/A/B+/B/C 强制分布配额监控与超配预警 |
 | | `hr_list_pending_approvals` | `public.hr_change_requests` | 拉取待人工复核变更单（含变更前快照与拟执行内容） |
-| | `hr_review_approval` | PostgreSQL 事务 + `hr_audit_logs` | 经 HR 人工核对后批准执行落库或驳回，并写入不可篡改审计日志 |
+| | `hr_review_approval` | PostgreSQL 事务 + `hr_audit_logs` | 写工具（`readOnlyHint=false`）；经 HR 人工核对后批准执行落库、写入不可篡改审计日志，并可自动触发内功台组织/离职状态同步 |
 
 ---
 

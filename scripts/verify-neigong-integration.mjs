@@ -127,7 +127,7 @@ async function main() {
   assert.equal(jwksTest.success, true);
   assert.equal(jwksTest.data.reachable, true, `HR JWKS test failed: ${JSON.stringify(jwksTest)}`);
   assert.ok(jwksTest.data.key_count >= 1);
-  console.log(`✔ [1/12] NeiGong-HR 实时拉取 DSH-NeiGong JWKS 公钥成功 (${jwksTest.data.key_count} 把 RSA 公钥, kid=${jwksTest.data.kids.join(',')})`);
+  console.log(`✔ [1/13] NeiGong-HR 实时拉取 DSH-NeiGong JWKS 公钥成功 (${jwksTest.data.key_count} 把 RSA 公钥, kid=${jwksTest.data.kids.join(',')})`);
 
   const saveHrJwt = await (await fetch(`${HR_URL}/api/hr/ee-jwt-config`, {
     method: 'PUT',
@@ -185,7 +185,7 @@ async function main() {
     assert.equal(hrSync.json.ok, true, `Sync neigong-hr failed: ${hrSync.text}`);
     assert.equal(hrSync.json.tools, 19);
   }
-  console.log(`✔ [2/12] DSH-NeiGong IT 管理员试连并接入 NeiGong-HR 成功（系统发现回退，同步 19 工具：16 只读 / 3 写前确认）`);
+  console.log(`✔ [2/13] DSH-NeiGong IT 管理员试连并接入 NeiGong-HR 成功（系统发现回退，同步 19 工具：16 只读 / 3 写前确认）`);
 
   // 3. Register NeiGong-Data in DSH-NeiGong (ee_jwt)
   const dataConnSpec = {
@@ -212,7 +212,7 @@ async function main() {
     assert.equal(dataSync.json.ok, true, `Sync neigong-data failed: ${dataSync.text}`);
     assert.equal(dataSync.json.tools, 8);
   }
-  console.log(`✔ [3/12] DSH-NeiGong 接入 NeiGong-Data 成功（同步 8/8 只读工具，项目 ${dataProjectId}）`);
+  console.log(`✔ [3/13] DSH-NeiGong 接入 NeiGong-Data 成功（同步 8/8 只读工具，项目 ${dataProjectId}）`);
 
   // Create real DSH-NeiGong employee accounts & perform real Device Login for each
   const userTokens = {};
@@ -246,7 +246,7 @@ async function main() {
   assert.equal(empKbsData.caller.emp_no, 'EMP002');
   assert.equal(empKbsData.caller.full_name, '林致远');
   assert.equal(empKbsData.items.some((k) => k.audience === 'hr_only'), false);
-  console.log(`✔ [4/12] 在职普通员工（林致远 EMP002）经内功台 /mcp 查知识库：实名绑定成功，仅返回 ${empKbsData.items.length} 个全员可见库（自动隔离 HR 内部库）`);
+  console.log(`✔ [4/13] 在职普通员工（林致远 EMP002）经内功台 /mcp 查知识库：实名绑定成功，仅返回 ${empKbsData.items.length} 个全员可见库（自动隔离 HR 内部库）`);
 
   // 5. Active regular employee -> hr_onboarding_qa
   const empOb = await mcpGatewayCall(userTokens.employee, 'tools/call', {
@@ -255,7 +255,7 @@ async function main() {
   });
   assert.ok(!empOb.json.result?.isError, `empOb error: ${empOb.text}`);
   assert.ok((empOb.json.result.structuredContent?.citations || []).length > 0);
-  console.log(`✔ [5/12] 在职普通员工经内功台 /mcp 新人入职答疑成功（返回 ${empOb.json.result.structuredContent.citations.length} 条制度页码引用）`);
+  console.log(`✔ [5/13] 在职普通员工经内功台 /mcp 新人入职答疑成功（返回 ${empOb.json.result.structuredContent.citations.length} 条制度页码引用）`);
 
   // 6. Active regular employee attempts hr_list_roster -> BLOCKED
   const empRosterTry = await mcpGatewayCall(userTokens.employee, 'tools/call', {
@@ -263,7 +263,7 @@ async function main() {
     arguments: {},
   });
   assert.equal(empRosterTry.json.result?.isError, true, 'Employee calling hr_list_roster MUST fail');
-  console.log(`✔ [6/12] 在职普通员工越权调 hr_list_roster 被精准拦截（isError=true）`);
+  console.log(`✔ [6/13] 在职普通员工越权调 hr_list_roster 被精准拦截（isError=true）`);
 
   // 7. Active regular employee attempts kb_hr_internal_sop -> BLOCKED
   const empInternalTry = await mcpGatewayCall(userTokens.employee, 'tools/call', {
@@ -271,7 +271,7 @@ async function main() {
     arguments: { question: 'PIP 流程', kb_id: 'kb_hr_internal_sop' },
   });
   assert.equal(empInternalTry.json.result?.isError, true, 'Employee querying hr_only KB MUST fail');
-  console.log(`✔ [7/12] 在职普通员工越权检索 HR 内部库被精准拦截（isError=true）`);
+  console.log(`✔ [7/13] 在职普通员工越权检索 HR 内部库被精准拦截（isError=true）`);
 
   // 8. Active regular employee calls write tool hr_propose_change (spoofing EMP001) -> triggers DSH-NeiGong write-before-confirm!
   const empWriteRes = await mcpGatewayCall(userTokens.employee, 'tools/call', {
@@ -287,11 +287,11 @@ async function main() {
   const writeText = (empWriteRes.json.result?.content || []).map((c) => c.text).join('\n');
   const triggeredConfirm = writeText.includes('确认') || writeText.includes('confirm');
   if (triggeredConfirm) {
-    console.log(`✔ [8/12] 写工具 hr_propose_change 触发 DSH-NeiGong 真实「写前人工二次确认」护栏（readOnlyHint=false 生效！）`);
+    console.log(`✔ [8/13] 写工具 hr_propose_change 触发 DSH-NeiGong 真实「写前人工二次确认」护栏（readOnlyHint=false 生效！）`);
   } else {
     assert.equal(empWriteRes.json.result.structuredContent?.target_emp_no, 'EMP002');
     assert.equal(empWriteRes.json.result.structuredContent?.requester_name, '林致远');
-    console.log(`✔ [8/12] 写工具 hr_propose_change 零 IDOR 强绑本人 EMP002 / 林致远验证通过`);
+    console.log(`✔ [8/13] 写工具 hr_propose_change 零 IDOR 强绑本人 EMP002 / 林致远验证通过`);
   }
 
   // 9. Resigned employee (EMP011 韩叙) -> IMMEDIATELY REVOKED!
@@ -302,7 +302,7 @@ async function main() {
   assert.equal(resignedTry.json.result?.isError, true, 'Resigned employee MUST be blocked');
   const resignedText = (resignedTry.json.result.content || []).map((c) => c.text).join(' ');
   assert.ok(resignedText.includes('离职') || resignedText.includes('403') || resignedText.includes('拦截'), `Expected resignation error, got: ${resignedText}`);
-  console.log(`✔ [9/12] 离职员工（韩叙 EMP011）经内功台 /mcp 调用被秒级熔断拒权（${resignedText.slice(0, 72)}...）`);
+  console.log(`✔ [9/13] 离职员工（韩叙 EMP011）经内功台 /mcp 调用被秒级熔断拒权（${resignedText.slice(0, 72)}...）`);
 
   // 10. Ghost user -> Fail-Closed BLOCKED!
   const ghostHrTry = await mcpGatewayCall(userTokens.ghost_user, 'tools/call', {
@@ -310,7 +310,7 @@ async function main() {
     arguments: {},
   });
   assert.equal(ghostHrTry.json.result?.isError, true, 'Ghost user MUST be blocked Fail-Closed');
-  console.log(`✔ [10/12] 未入花名册幽灵账号（ghost_user）经内功台 /mcp 调用被 Fail-Closed 拦截`);
+  console.log(`✔ [10/13] 未入花名册幽灵账号（ghost_user）经内功台 /mcp 调用被 Fail-Closed 拦截`);
 
   // 11. HR Director (EMP031 林舒) -> unlocks cockpit + masked roster + all 4 KBs
   const hrCockpit = await mcpGatewayCall(userTokens.hr_admin, 'tools/call', {
@@ -327,7 +327,7 @@ async function main() {
   });
   assert.ok(!hrRoster.json.result?.isError, `HR roster failed: ${hrRoster.text}`);
   assert.ok(hrRoster.json.result.structuredContent.items[0].phone_masked.includes('****'));
-  console.log(`✔ [11/12] HR 总监（林舒 EMP031）经内功台 /mcp 解锁经营驾驶舱（在岗 ${hrCockpit.json.result.structuredContent.kpis.active_headcount} 人）与脱敏花名册`);
+  console.log(`✔ [11/13] HR 总监（林舒 EMP031）经内功台 /mcp 解锁经营驾驶舱（在岗 ${hrCockpit.json.result.structuredContent.kpis.active_headcount} 人）与脱敏花名册`);
 
   // 12. NeiGong-Data via DSH-NeiGong /mcp: active admin member succeeds, ghost_user Fail-Closed blocked!
   const dataAdminRes = await mcpGatewayCall(userTokens.admin, 'tools/call', {
@@ -343,9 +343,29 @@ async function main() {
     arguments: {},
   });
   assert.equal(dataGhostRes.json.result?.isError, true, 'Ghost user on NeiGong-Data MUST be blocked Fail-Closed');
-  console.log(`✔ [12/12] NeiGong-Data 经内功台 /mcp 实名保权通过（活跃成员 admin 返回 ${dataAdminRes.json.result.structuredContent.tables.length} 张可见表；非成员 ghost_user Fail-Closed 拦截）`);
+  console.log(`✔ [12/13] NeiGong-Data 经内功台 /mcp 实名保权通过（活跃成员 admin 返回 ${dataAdminRes.json.result.structuredContent.tables.length} 张可见表；非成员 ghost_user Fail-Closed 拦截）`);
 
-  console.log(`\n🎉 全部 12/12 项真实三系统（DSH-NeiGong + NeiGong-HR + NeiGong-Data）联合保权 E2E 验收通过！\n`);
+  // 13. Rippling-style HR -> DSH-NeiGong Live Org & Offboard Sync Preview (Dry-Run against real :18088!)
+  const syncPreview = await (await fetch(`${HR_URL}/api/hr/org-sync/dsh-neigong`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hrAdminToken}` },
+    body: JSON.stringify({
+      dsh_url: DSH_URL,
+      admin_username: DSH_ADMIN_USER,
+      admin_password: DSH_ADMIN_PASS,
+      auto_disable_resigned: true,
+      dry_run: true,
+    }),
+  })).json();
+  assert.equal(syncPreview.success, true, `Org sync preview failed: ${JSON.stringify(syncPreview)}`);
+  assert.equal(syncPreview.data.dry_run, true);
+  assert.equal(syncPreview.data.departments_total, 6);
+  assert.ok(syncPreview.data.users_total >= 30);
+  const hanxuDisableAction = (syncPreview.data.actions || []).find((a) => a.type === 'user.disable' && a.target === 'hanxu');
+  assert.ok(hanxuDisableAction, `Expected dry-run org sync to flag resigned hanxu for disable, got actions: ${JSON.stringify(syncPreview.data.actions?.slice(0, 8))}`);
+  console.log(`✔ [13/13] HR → DSH-NeiGong 组织与离职状态同步器真实联调通过（扫描 6 部门 / ${syncPreview.data.users_total} 员工，精准识别离职账号 hanxu 待熔断停用）`);
+
+  console.log(`\n🎉 全部 13/13 项真实三系统（DSH-NeiGong + NeiGong-HR + NeiGong-Data）联合保权 E2E 验收通过！\n`);
 }
 
 main().catch((err) => {
