@@ -7,6 +7,7 @@
       </div>
       <div class="ng-segmented">
         <button :class="{ active: tab === 'members' }" @click="tab = 'members'">成员与角色</button>
+        <button :class="{ active: tab === 'org_sync' }" @click="tab = 'org_sync'; loadOrgSync()">组织同步 (内功台)</button>
         <button :class="{ active: tab === 'models' }" @click="tab = 'models'">模型配置</button>
         <button :class="{ active: tab === 'rules' }" @click="tab = 'rules'">助手规则</button>
         <button :class="{ active: tab === 'usage' }" @click="tab = 'usage'; loadUsage()">成本观测</button>
@@ -34,6 +35,69 @@
         <span class="ng-chip" :class="m.role === 'project_admin' ? 'emerald' : m.role === 'project_maintainer' ? 'indigo' : ''">
           {{ roleName(m.role) }}
         </span>
+      </div>
+    </div>
+
+    <!-- HR → DSH-NeiGong Rippling-Style Org & Offboard Sync -->
+    <div v-else-if="tab === 'org_sync'" class="ng-card">
+      <div class="ng-card-head">
+        <div>
+          <h2 class="ng-card-title">HR → 内功台（DSH-NeiGong）组织架构与离职状态同步器</h2>
+          <p class="ng-card-sub">以 NeiGong-HR 花名册为权威源，自动同步部门树、开通新员工账号并熔断停用离职人员的内功台访问权限</p>
+        </div>
+        <span class="ng-chip emerald">HR-IT 统一图谱</span>
+      </div>
+      <div v-if="store.hrRole !== 'hr_admin'" class="ng-card-body" style="color:var(--hr-text-muted)">
+        仅 HR 系统管理员（hr_admin）可配置并执行组织架构同步。
+      </div>
+      <div v-else class="ng-card-body">
+        <div class="sync-form-grid">
+          <el-form label-position="top">
+            <el-form-item label="内功台服务端地址（DSH-NeiGong URL）">
+              <el-input v-model="orgSyncForm.dsh_url" placeholder="http://127.0.0.1:18088" />
+            </el-form-item>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+              <el-form-item label="内功台管理员账号">
+                <el-input v-model="orgSyncForm.admin_username" placeholder="admin" />
+              </el-form-item>
+              <el-form-item :label="orgSyncForm.has_password ? '内功台管理员密码（已加密保存，留空不变）' : '内功台管理员密码'">
+                <el-input v-model="orgSyncForm.admin_password" type="password" show-password placeholder="输入密码（AES-256-GCM 加密存储）" />
+              </el-form-item>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+              <el-form-item label="新开通账号初始密码">
+                <el-input v-model="orgSyncForm.default_init_password" placeholder="Xinghe@NeiGong2026!" />
+              </el-form-item>
+              <el-form-item label="离职人员自动停用内功台账号">
+                <el-switch v-model="orgSyncForm.auto_disable_resigned" active-text="离职即停用（推荐）" />
+              </el-form-item>
+            </div>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px">
+              <button type="button" class="ng-btn" :disabled="savingSync" @click="saveOrgSync">保存同步配置</button>
+              <button type="button" class="ng-btn" :disabled="runningSync" @click="runOrgSync(true)">变更预览（Dry-Run）</button>
+              <button type="button" class="ng-btn emerald" :disabled="runningSync" @click="runOrgSync(false)">
+                {{ runningSync ? '同步执行中...' : '立即同步至内功台' }}
+              </button>
+            </div>
+          </el-form>
+        </div>
+
+        <div v-if="syncResult" style="margin-top:18px;padding-top:16px;border-top:1px solid var(--hr-border)">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+            <strong>{{ syncResult.dry_run ? '变更预览结果（未写入）' : '同步执行结果' }}</strong>
+            <span class="ng-chip emerald">新增部门 {{ syncResult.departments_created }}</span>
+            <span class="ng-chip indigo">新开账号 {{ syncResult.users_created }}</span>
+            <span class="ng-chip">更新资料 {{ syncResult.users_updated }}</span>
+            <span class="ng-chip red">离职停用 {{ syncResult.users_disabled }}</span>
+          </div>
+          <div v-if="syncResult.actions?.length" class="sync-log-list">
+            <div v-for="(act, idx) in syncResult.actions.slice(0, 20)" :key="idx" class="sync-log-row">
+              <span class="ng-chip" :class="act.type === 'user.disable' ? 'red' : act.type === 'department.create' ? 'emerald' : 'indigo'">{{ act.type }}</span>
+              <span>{{ act.detail }}</span>
+            </div>
+          </div>
+          <div v-else style="font-size:12.5px;color:var(--hr-text-muted)">两端组织架构与员工状态已完全一致，无需变更。</div>
+        </div>
       </div>
     </div>
 
@@ -111,16 +175,29 @@
 
 <script setup>
 import { ref, onMounted } from 'vue';
+import { useRoute } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { api } from '../api/client.js';
 import { useHrStore } from '../stores/hr.js';
 
+const route = useRoute();
 const store = useHrStore();
 const tab = ref('members');
 const members = ref([]);
 const models = ref([]);
 const agentRules = ref({ system_rules: '', output_format: '' });
 const usage = ref({ summary: {} });
+const orgSyncForm = ref({
+  dsh_url: 'http://127.0.0.1:18088',
+  admin_username: 'admin',
+  admin_password: '',
+  has_password: false,
+  auto_disable_resigned: true,
+  default_init_password: 'Xinghe@NeiGong2026!',
+});
+const savingSync = ref(false);
+const runningSync = ref(false);
+const syncResult = ref(null);
 
 const modelDialog = ref(false);
 const newModel = ref({
@@ -185,7 +262,50 @@ async function saveRules() {
   ElMessage.success('HR 智能体行为规范已保存');
 }
 
-onMounted(loadAll);
+async function loadOrgSync() {
+  if (store.hrRole !== 'hr_admin') return;
+  try {
+    const cfg = await api.get('/api/hr/org-sync/config');
+    orgSyncForm.value = { ...orgSyncForm.value, ...cfg, admin_password: '' };
+    if (cfg.last_sync_summary) syncResult.value = cfg.last_sync_summary;
+  } catch (err) {
+    ElMessage.error(err.message);
+  }
+}
+
+async function saveOrgSync() {
+  savingSync.value = true;
+  try {
+    const saved = await api.put('/api/hr/org-sync/config', orgSyncForm.value);
+    orgSyncForm.value = { ...orgSyncForm.value, ...saved, admin_password: '' };
+    ElMessage.success('内功台组织同步配置已加密保存');
+  } catch (err) {
+    ElMessage.error(err.message);
+  } finally {
+    savingSync.value = false;
+  }
+}
+
+async function runOrgSync(dryRun) {
+  runningSync.value = true;
+  try {
+    syncResult.value = await api.post('/api/hr/org-sync/dsh-neigong', {
+      ...orgSyncForm.value,
+      dry_run: dryRun,
+    });
+    ElMessage.success(dryRun ? '变更预览已完成（未写入）' : '组织与离职状态已同步至内功台');
+  } catch (err) {
+    ElMessage.error(err.message);
+  } finally {
+    runningSync.value = false;
+  }
+}
+
+onMounted(async () => {
+  if (route.query.tab) tab.value = String(route.query.tab);
+  await loadAll();
+  if (tab.value === 'org_sync') await loadOrgSync();
+});
 </script>
 
 <style scoped>
@@ -205,4 +325,18 @@ onMounted(loadAll);
 }
 .u-box span { font-size: 12px; color: var(--hr-text-muted); }
 .u-box strong { font-size: 22px; color: var(--hr-text); }
+.sync-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sync-log-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #f8fafc;
+}
 </style>

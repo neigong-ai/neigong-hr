@@ -30,6 +30,10 @@ window.__ModuleLoader__.load({
       roster: '/ent-hr/roster',
       approvals: '/ent-hr/approvals',
       reviewApproval: '/ent-hr/approvals/review',
+      myAttendance: '/ent-hr/my-attendance',
+      myPayslip: '/ent-hr/my-payslip',
+      myPerformance: '/ent-hr/my-performance',
+      perfCalibration: '/ent-hr/perf-calibration',
       pinned: '/ent-hr/pinned',
     }
 
@@ -468,6 +472,10 @@ window.__ModuleLoader__.load({
       const [confirmingId, setConfirmingId] = useState('')
       const [approvalNotice, setApprovalNotice] = useState('')
       const [verifiedCaller, setVerifiedCaller] = useState(null)
+      const [myAttendance, setMyAttendance] = useState([])
+      const [myPayslips, setMyPayslips] = useState([])
+      const [myPerf, setMyPerf] = useState([])
+      const [perfCal, setPerfCal] = useState(null)
 
       const isHrAdmin = Boolean(st.status?.isHrAdmin)
       const activeTab = st.activeTab || (isHrAdmin ? 'cockpit' : 'onboarding')
@@ -496,12 +504,16 @@ window.__ModuleLoader__.load({
               if (r.caller) setVerifiedCaller(r.caller)
             }).catch(() => {}),
             apiFetch(API.requests).then((r) => setMyRequests(r.items || [])).catch(() => {}),
+            apiFetch(API.myAttendance).then((r) => setMyAttendance(r.items || [])).catch(() => {}),
+            apiFetch(API.myPayslip).then((r) => setMyPayslips(r.items || [])).catch(() => {}),
+            apiFetch(API.myPerformance).then((r) => setMyPerf(r.items || [])).catch(() => {}),
           ]
           if (s.isHrAdmin) {
             jobs.push(
               apiFetch(API.cockpit).then((r) => setCockpit(r)).catch(() => {}),
               apiFetch(API.roster).then((r) => setRoster(r.items || [])).catch(() => {}),
               apiFetch(`${API.approvals}?status=pending`).then((r) => setApprovals(r.items || [])).catch(() => {}),
+              apiFetch(API.perfCalibration).then((r) => setPerfCal(r)).catch(() => {}),
             )
           }
           await Promise.all(jobs)
@@ -620,6 +632,7 @@ window.__ModuleLoader__.load({
         ? [
             { id: 'cockpit', label: '驾驶舱' },
             { id: 'approvals', label: `审批台${approvals.length ? ` (${approvals.length})` : ''}` },
+            { id: 'perfCal', label: '绩效校准' },
             { id: 'roster', label: '花名册' },
             { id: 'onboarding', label: '新人答疑' },
             { id: 'policies', label: '制度库' },
@@ -629,6 +642,8 @@ window.__ModuleLoader__.load({
             { id: 'onboarding', label: '新人答疑' },
             { id: 'policies', label: '制度问答' },
             { id: 'services', label: '在线办事' },
+            { id: 'myPayroll', label: '考勤工资条' },
+            { id: 'myPerf', label: '我的绩效' },
           ]
 
       const checklist = onboarding.checklist || []
@@ -1053,6 +1068,135 @@ window.__ModuleLoader__.load({
                             ),
                       ),
                     ),
+              )
+            : null,
+
+          // TAB: Employee Self-Service Attendance & Confidential Payslips (Zero-IDOR)
+          activeTab === 'myPayroll'
+            ? h(
+                'div',
+                null,
+                h(
+                  'div',
+                  { className: 'nh-card' },
+                  h('div', { className: 'nh-card-title' }, '我的保密工资条（Zero-IDOR 实名隔离）'),
+                  h('p', { className: 'nh-card-sub' }, '仅展示经内功台 ee_jwt 核验本人的已正式发放工资单，未发布草稿自动隔离'),
+                  !myPayslips.length
+                    ? h('p', { className: 'nh-card-sub' }, '暂无已正式发放的个人工资条（需通过内功台 ee_jwt 实名通道访问）。')
+                    : myPayslips.map((s) =>
+                        h(
+                          'div',
+                          { key: s.id || s.stat_month, className: 'nh-list-item', style: { flexDirection: 'column', alignItems: 'stretch', gap: '4px' } },
+                          h(
+                            'div',
+                            { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
+                            h('strong', null, `${s.stat_month} 月度工资单`),
+                            h('span', { className: 'nh-badge emerald nh-num' }, `实发 ¥${Number(s.net_pay || 0).toFixed(2)}`),
+                          ),
+                          h(
+                            'div',
+                            { className: 'nh-card-sub nh-num' },
+                            `应发 ¥${Number(s.gross_pay || 0).toFixed(2)}（基本 ¥${s.base_salary} + 加班 ¥${s.overtime_pay} + 补贴 ¥${s.allowance}）· 社保 ¥${s.social_security} · 公积金 ¥${s.housing_fund} · 个税 ¥${s.income_tax}`,
+                          ),
+                        ),
+                      ),
+                ),
+                h(
+                  'div',
+                  { className: 'nh-card', style: { marginTop: '10px' } },
+                  h('div', { className: 'nh-card-title' }, '我的月度考勤与加班汇总'),
+                  h('p', { className: 'nh-card-sub' }, '同步自企业外部打卡系统（飞书/钉钉/考勤机）'),
+                  !myAttendance.length
+                    ? h('p', { className: 'nh-card-sub' }, '暂无本人月度考勤记录。')
+                    : myAttendance.map((a) =>
+                        h(
+                          'div',
+                          { key: a.stat_month, className: 'nh-list-item' },
+                          h(
+                            'div',
+                            null,
+                            h('strong', null, `${a.stat_month} · ${a.source_label || a.source_system || '外部打卡'}`),
+                            h('div', { className: 'nh-card-sub nh-num' }, `实出勤 ${a.actual_days}/${a.work_days} 天 · 迟到 ${a.late_count} 次 · 请假 ${a.leave_days} 天`),
+                          ),
+                          h('span', { className: 'nh-badge emerald nh-num' }, `加班 ${a.overtime_hours}h`),
+                        ),
+                      ),
+                ),
+              )
+            : null,
+
+          // TAB: Employee Self-Service Performance Reviews
+          activeTab === 'myPerf'
+            ? h(
+                'div',
+                { className: 'nh-card' },
+                h('div', { className: 'nh-card-title' }, '我的绩效考核与结果'),
+                h('p', { className: 'nh-card-sub' }, '未发布周期的校准等级与主管评语自动屏蔽，防止提前泄露'),
+                !myPerf.length
+                  ? h('p', { className: 'nh-card-sub' }, '暂无个人绩效考核记录。')
+                  : myPerf.map((p) =>
+                      h(
+                        'div',
+                        { key: p.cycle_id || p.period_code, className: 'nh-list-item', style: { flexDirection: 'column', alignItems: 'stretch', gap: '4px' } },
+                        h(
+                          'div',
+                          { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
+                          h('strong', null, p.cycle_title || p.period_code),
+                          h(
+                            'span',
+                            { className: `nh-badge ${p.cycle_status === 'published' ? 'emerald' : 'amber'}` },
+                            p.cycle_status === 'published' ? `最终等级 ${p.calibrated_rating}` : p.self_submitted ? '已交自评 · 校准中' : '待提交自评',
+                          ),
+                        ),
+                        p.manager_comment ? h('div', { className: 'nh-card-sub' }, `主管评语：${p.manager_comment}`) : null,
+                      ),
+                    ),
+              )
+            : null,
+
+          // TAB: HR Admin Performance Forced-Distribution Calibration Summary
+          isHrAdmin && activeTab === 'perfCal'
+            ? h(
+                'div',
+                { className: 'nh-card' },
+                h('div', { className: 'nh-card-title' }, `绩效强制分布校准 · ${perfCal?.cycle?.title || '最新周期'}`),
+                perfCal?.distribution
+                  ? h(
+                      'div',
+                      null,
+                      h(
+                        'p',
+                        { className: 'nh-card-sub nh-num' },
+                        `参与 ${perfCal.distribution.total} 人 · 已自评 ${perfCal.distribution.self_submitted_count} 人 · 已校准 ${perfCal.distribution.calibrated_count} 人`,
+                      ),
+                      h(
+                        'div',
+                        { className: 'nh-table-wrap' },
+                        h(
+                          'table',
+                          { className: 'nh-table' },
+                          h('thead', null, h('tr', null, h('th', null, '档位'), h('th', null, '人数'), h('th', null, '实际占比'), h('th', null, '建议配额'))),
+                          h(
+                            'tbody',
+                            null,
+                            (perfCal.distribution.buckets || []).map((b) =>
+                              h(
+                                'tr',
+                                { key: b.grade },
+                                h('td', null, h('strong', null, b.grade)),
+                                h('td', { className: 'nh-num' }, `${b.count} 人`),
+                                h('td', { className: 'nh-num', style: b.over_quota ? { color: 'var(--nh-rose)', fontWeight: 700 } : {} }, `${b.actual_pct}%`),
+                                h('td', { className: 'nh-num' }, `${b.target_pct}%`),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      perfCal.distribution.warnings?.length
+                        ? h('div', { className: 'nh-card-sub', style: { color: 'var(--nh-amber)', marginTop: '8px' } }, `配额预警：${perfCal.distribution.warnings.join('；')}`)
+                        : null,
+                    )
+                  : h('p', { className: 'nh-card-sub' }, '暂无绩效校准数据。'),
               )
             : null,
         ),

@@ -5,7 +5,9 @@
         <h1 class="ng-page-title">人力经营驾驶舱</h1>
         <p class="ng-page-sub">实时洞察组织编制、在岗结构、考勤负荷与风险预警，一键追问人事助手或转入审批处理。</p>
       </div>
-      <div style="display:flex;gap:10px;align-items:center">
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <button class="ng-btn" @click="router.push('/roster?view=org')">组织架构树</button>
+        <button class="ng-btn" @click="router.push('/performance')">绩效校准</button>
         <button class="ng-btn" @click="load">刷新指标</button>
         <button class="ng-btn primary" @click="router.push('/assistant')">向人事助手提问</button>
       </div>

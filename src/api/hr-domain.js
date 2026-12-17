@@ -14,6 +14,7 @@ import {
 import { generateCertificatePdfBuffer } from '../core/cert-pdf.js';
 import { computeMonthlyPayrollRow, generatePayslipPdfBuffer } from '../core/payslip-pdf.js';
 import { parseResumeBuffer } from '../core/resume-parser.js';
+import { loadOrgSyncConfig, saveOrgSyncConfig, syncOrgToDshNeiGong } from '../core/org-sync.js';
 
 const REQUEST_TYPE_META = {
   confirm_probation: { label: '试用期转正', selfService: false },
@@ -2863,6 +2864,241 @@ export function createHrDomainPlugin({ pool }) {
         });
 
         return ok(res, rows[0], '个人绩效自评已提交');
+      });
+
+      // ==================== 6.10 Unified Employee 360°, Evidence-Based Review Draft, Global Search & HR-IT Org Sync ====================
+      reg('GET', '/api/hr/employees/:empNo/360', async (req, res, params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const empNo = String(params.empNo || '').trim();
+        const { rows: empRows } = await pool.query(
+          `SELECT e.*, d.dept_name, d.leader_name, d.cost_center
+           FROM hr_biz.employees e
+           LEFT JOIN hr_biz.departments d ON d.dept_code = e.dept_code
+           WHERE e.emp_no = $1 LIMIT 1`,
+          [empNo],
+        );
+        if (!empRows.length) return fail(res, 404, '员工档案不存在');
+        const emp = empRows[0];
+
+        const [attRes, perfRes, certRes, reqRes, reportsRes] = await Promise.all([
+          pool.query(`SELECT * FROM hr_biz.attendance_monthly WHERE emp_no=$1 ORDER BY stat_month DESC LIMIT 6`, [empNo]),
+          pool.query(
+            `SELECT r.id, r.cycle_id, r.self_summary, r.self_score, r.manager_comment, r.calibrated_rating, r.status, c.title AS cycle_title, c.period_code, c.status AS cycle_status
+             FROM hr_biz.perf_reviews r
+             JOIN hr_biz.perf_cycles c ON c.id = r.cycle_id
+             WHERE r.emp_no = $1 ORDER BY c.period_code DESC LIMIT 6`,
+            [empNo],
+          ),
+          pool.query(
+            `SELECT cert_no, purpose, issued_by, issued_at, expires_at, revoked_at FROM public.hr_certificates WHERE project_id=$1 AND emp_no=$2 ORDER BY issued_at DESC LIMIT 10`,
+            [hrCtx.projectId, empNo],
+          ),
+          pool.query(
+            `SELECT id, request_type, title, status, reason, executed_summary, created_at, reviewed_at
+             FROM public.hr_change_requests WHERE project_id=$1 AND target_emp_no=$2 ORDER BY created_at DESC LIMIT 15`,
+            [hrCtx.projectId, empNo],
+          ),
+          pool.query(
+            `SELECT emp_no, full_name, job_title, job_level, status FROM hr_biz.employees WHERE manager_name=$1 AND emp_no<>$2 AND status<>'离职' ORDER BY emp_no LIMIT 20`,
+            [emp.full_name, empNo],
+          ),
+        ]);
+
+        const hireTs = emp.hire_date ? new Date(emp.hire_date).getTime() : Date.now();
+        const tenureMonths = Math.max(0, Math.round((Date.now() - hireTs) / (30.4375 * 86400 * 1000)));
+        const daysUntil = (d) => (d ? Math.ceil((new Date(d).getTime() - Date.now()) / 86400000) : null);
+
+        return ok(res, {
+          employee: {
+            emp_no: emp.emp_no,
+            full_name: emp.full_name,
+            username: emp.username || '',
+            dept_code: emp.dept_code,
+            dept_name: emp.dept_name || emp.dept_code,
+            dept_leader: emp.leader_name || '',
+            cost_center: emp.cost_center || '',
+            job_title: emp.job_title,
+            job_level: emp.job_level,
+            employment_type: emp.employment_type,
+            status: emp.status,
+            city: emp.city,
+            hire_date: emp.hire_date ? new Date(emp.hire_date).toISOString().slice(0, 10) : '',
+            probation_end_date: emp.probation_end_date ? new Date(emp.probation_end_date).toISOString().slice(0, 10) : null,
+            contract_end_date: emp.contract_end_date ? new Date(emp.contract_end_date).toISOString().slice(0, 10) : null,
+            probation_days_left: daysUntil(emp.probation_end_date),
+            contract_days_left: daysUntil(emp.contract_end_date),
+            tenure_months: tenureMonths,
+            manager_name: emp.manager_name || '',
+            phone_masked: maskPhone(emp.phone),
+            id_card_masked: maskIdCard(emp.id_card),
+            email: emp.email || '',
+            salary_band: maskSalaryBand(emp.base_salary),
+            perf_rating: emp.perf_rating,
+          },
+          direct_reports: reportsRes.rows,
+          attendance: attRes.rows.map((a) => ({ ...a, source_label: ATT_SOURCE_LABELS[a.source_system] || a.source_system })),
+          performance: perfRes.rows,
+          certificates: certRes.rows,
+          change_requests: reqRes.rows,
+        });
+      });
+
+      reg('POST', '/api/hr/employees/:empNo/review-draft', async (req, res, params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const body = await readJsonBody(req);
+        const purpose = ['probation', 'performance', 'promotion'].includes(body.purpose) ? body.purpose : 'performance';
+        const empNo = String(params.empNo || '').trim();
+
+        const { rows: empRows } = await pool.query(
+          `SELECT e.*, d.dept_name FROM hr_biz.employees e LEFT JOIN hr_biz.departments d ON d.dept_code=e.dept_code WHERE e.emp_no=$1 LIMIT 1`,
+          [empNo],
+        );
+        if (!empRows.length) return fail(res, 404, '员工不存在');
+        const emp = empRows[0];
+
+        const [attRes, perfRes] = await Promise.all([
+          pool.query(`SELECT * FROM hr_biz.attendance_monthly WHERE emp_no=$1 ORDER BY stat_month DESC LIMIT 3`, [empNo]),
+          pool.query(
+            `SELECT r.*, c.title AS cycle_title, c.period_code FROM hr_biz.perf_reviews r JOIN hr_biz.perf_cycles c ON c.id=r.cycle_id WHERE r.emp_no=$1 ORDER BY c.period_code DESC LIMIT 3`,
+            [empNo],
+          ),
+        ]);
+
+        const atts = attRes.rows;
+        const totalWork = atts.reduce((s, a) => s + Number(a.work_days || 0), 0);
+        const totalAct = atts.reduce((s, a) => s + Number(a.actual_days || 0), 0);
+        const attRate = totalWork > 0 ? Math.round((totalAct / totalWork) * 1000) / 10 : 100;
+        const totalLate = atts.reduce((s, a) => s + Number(a.late_count || 0), 0);
+        const totalOt = Math.round(atts.reduce((s, a) => s + Number(a.overtime_hours || 0), 0) * 10) / 10;
+        const hireStr = emp.hire_date ? new Date(emp.hire_date).toISOString().slice(0, 10) : '';
+        const tenureMonths = Math.max(1, Math.round((Date.now() - new Date(emp.hire_date || Date.now()).getTime()) / (30.4375 * 86400 * 1000)));
+        const latestPerf = perfRes.rows[0] || null;
+
+        const evidencePoints = [
+          `在岗档案：${emp.dept_name || emp.dept_code} · ${emp.job_title}（${emp.job_level}），入职日期 ${hireStr}（司龄 ${tenureMonths} 个月），当前状态「${emp.status}」`,
+          atts.length
+            ? `近 ${atts.length} 个月外部同步考勤：平均出勤率 ${attRate}%，累计迟到 ${totalLate} 次，累计加班 ${totalOt} 小时`
+            : '考勤台账：暂未同步近 3 个月外部打卡记录',
+          latestPerf
+            ? `最近考核（${latestPerf.cycle_title}）：历史评级 ${emp.perf_rating}${latestPerf.self_summary ? `；个人自评摘要：「${latestPerf.self_summary.slice(0, 60)}」` : ''}`
+            : `花名册最近绩效评级：${emp.perf_rating}`,
+        ];
+
+        const titleMap = {
+          probation: `试用期转正评估草稿 · ${emp.full_name}（${emp.emp_no}）`,
+          performance: `周期绩效评语草稿 · ${emp.full_name}（${emp.emp_no}）`,
+          promotion: `职级晋升提名评估草稿 · ${emp.full_name}（${emp.emp_no}）`,
+        };
+
+        const conclusion =
+          purpose === 'probation'
+            ? totalLate <= 3 && attRate >= 95
+              ? '综合出勤纪律与阶段交付表现良好，符合公司《员工入转调离管理规范》转正标准，建议按期办理转正。'
+              : '建议结合直属主管 360 评估与出勤记录进行面谈复核后再确认转正结论。'
+            : purpose === 'promotion'
+              ? tenureMonths >= 12 && ['S', 'A'].includes(emp.perf_rating)
+                ? `司龄满 ${tenureMonths} 个月且最近绩效达 ${emp.perf_rating}，满足《薪酬福利与职级晋升办法》基础申报门槛，建议提交职级委员会答辩。`
+                : `当前司龄 ${tenureMonths} 个月、最近绩效 ${emp.perf_rating}，建议对照晋升制度（满 12 个月且近两期至少一次 A 及以上）核验资格。`
+              : `${emp.full_name} 在本周期承担 ${emp.dept_name}「${emp.job_title}」核心交付，近 ${atts.length || 1} 月出勤率 ${attRate}%、累计加班 ${totalOt} 小时，结合近期自评与历史评级（${emp.perf_rating}），建议聚焦跨团队协同与关键指标突破进一步提升影响力。`;
+
+        const draftText = [
+          `【${titleMap[purpose]}】`,
+          `一、事实依据（自动采自花名册、外部打卡与绩效库）：`,
+          ...evidencePoints.map((p, i) => `${i + 1}. ${p}`),
+          '',
+          `二、评估建议草稿（供主管/HR 人工复核润色）：`,
+          conclusion,
+        ].join('\n');
+
+        return ok(res, {
+          emp_no: emp.emp_no,
+          purpose,
+          title: titleMap[purpose],
+          evidence_points: evidencePoints,
+          metrics: { tenure_months: tenureMonths, attendance_rate_pct: attRate, total_late: totalLate, total_overtime_hours: totalOt, perf_rating: emp.perf_rating },
+          draft_text: draftText,
+        });
+      });
+
+      reg('GET', '/api/hr/search', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        assertHrManager(hrCtx);
+        const q = String(url.searchParams.get('q') || '').trim();
+        const like = q ? `%${q}%` : '%';
+        const [emps, depts, cands, reqs] = await Promise.all([
+          pool.query(
+            `SELECT e.emp_no, e.full_name, e.job_title, e.job_level, e.status, d.dept_name
+             FROM hr_biz.employees e LEFT JOIN hr_biz.departments d ON d.dept_code=e.dept_code
+             WHERE e.emp_no ILIKE $1 OR e.full_name ILIKE $1 OR e.job_title ILIKE $1 OR d.dept_name ILIKE $1
+             ORDER BY e.emp_no LIMIT 8`,
+            [like],
+          ),
+          pool.query(
+            `SELECT dept_code, dept_name, leader_name, headcount_budget FROM hr_biz.departments
+             WHERE dept_code ILIKE $1 OR dept_name ILIKE $1 OR leader_name ILIKE $1 ORDER BY dept_code LIMIT 6`,
+            [like],
+          ),
+          pool.query(
+            `SELECT id, full_name, current_company, stage FROM hr_biz.candidates
+             WHERE full_name ILIKE $1 OR current_company ILIKE $1 ORDER BY updated_at DESC LIMIT 6`,
+            [like],
+          ),
+          pool.query(
+            `SELECT id, title, status, target_emp_name FROM public.hr_change_requests
+             WHERE project_id=$1 AND (title ILIKE $2 OR target_emp_name ILIKE $2) ORDER BY created_at DESC LIMIT 6`,
+            [hrCtx.projectId, like],
+          ),
+        ]);
+        return ok(res, { employees: emps.rows, departments: depts.rows, candidates: cands.rows, approvals: reqs.rows });
+      });
+
+      reg('GET', '/api/hr/org-sync/config', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        if (hrCtx.hrRole !== 'hr_admin') return fail(res, 403, '仅 HR 系统管理员可配置组织同步器');
+        const cfg = await loadOrgSyncConfig(pool, { includeSecret: false });
+        return ok(res, cfg);
+      });
+
+      reg('PUT', '/api/hr/org-sync/config', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        if (hrCtx.hrRole !== 'hr_admin') return fail(res, 403, '仅 HR 系统管理员可配置组织同步器');
+        const body = await readJsonBody(req);
+        const saved = await saveOrgSyncConfig(pool, body);
+        return ok(res, saved, '内功台组织同步配置已保存');
+      });
+
+      reg('POST', '/api/hr/org-sync/dsh-neigong', async (req, res, _params, url) => {
+        const hrCtx = await resolveHrContext(pool, ctx.identity, req.headers, url.searchParams.get('project_id'));
+        if (hrCtx.hrRole !== 'hr_admin') return fail(res, 403, '仅 HR 系统管理员可执行 HR → 内功台组织同步');
+        const body = await readJsonBody(req);
+        const storedCfg = await loadOrgSyncConfig(pool, { includeSecret: true });
+        const effectiveCfg = {
+          dsh_url: body.dsh_url || storedCfg.dsh_url,
+          admin_username: body.admin_username || storedCfg.admin_username,
+          admin_password: body.admin_password || storedCfg.admin_password,
+          auto_disable_resigned:
+            typeof body.auto_disable_resigned === 'boolean' ? body.auto_disable_resigned : storedCfg.auto_disable_resigned,
+          default_init_password: body.default_init_password || storedCfg.default_init_password,
+        };
+        const dryRun = Boolean(body.dry_run);
+        const summary = await syncOrgToDshNeiGong({ pool, config: effectiveCfg, dryRun });
+        if (!dryRun) {
+          await saveOrgSyncConfig(pool, { last_sync_summary: summary });
+          await writeAuditLog(pool, {
+            projectId: hrCtx.projectId,
+            actorId: hrCtx.userId,
+            actorName: hrCtx.user.full_name || hrCtx.username,
+            actorRole: hrCtx.hrRole,
+            action: 'org_sync.dsh_neigong',
+            targetType: 'dsh_neigong',
+            targetId: effectiveCfg.dsh_url,
+            summary: `同步组织与在职状态至内功台：新增部门 ${summary.departments_created}、建号 ${summary.users_created}、更新 ${summary.users_updated}、离职停用 ${summary.users_disabled}`,
+            detail: summary,
+          });
+        }
+        return ok(res, summary, dryRun ? '已完成组织同步变更预览（未写入）' : '组织与离职状态已同步至内功台');
       });
 
       // ==================== 7. HR-Native Streamable HTTP MCP Server ====================

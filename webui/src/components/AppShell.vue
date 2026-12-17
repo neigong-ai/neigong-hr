@@ -83,6 +83,10 @@
           <span class="cur">{{ route.meta.title || '人力工作台' }}</span>
         </div>
         <div class="hr-topbar-right">
+          <button class="cmd-trigger" @click="openCmdPalette">
+            <span>搜索员工 / 部门 / 页面</span>
+            <kbd>⌘K</kbd>
+          </button>
           <span class="ng-chip" :class="store.engineMode === 'remote' ? 'indigo' : 'emerald'">
             {{ store.engineMode === 'remote' ? '远端 NeiGong-Data 底座' : '内置独立引擎' }}
           </span>
@@ -93,17 +97,111 @@
         <slot />
       </div>
     </main>
+
+    <!-- Ashby / Rippling Style ⌘K Command Palette -->
+    <el-dialog v-model="cmdOpen" title="全局快搜（⌘K）" width="560px" append-to-body>
+      <input
+        ref="cmdInputRef"
+        v-model="cmdQuery"
+        class="cmd-input"
+        placeholder="输入员工姓名、工号、部门或模块名（如：林致远 / 研发 / 绩效）..."
+        @input="runCmdSearch"
+      />
+      <div class="cmd-sections">
+        <div v-if="cmdResults.employees?.length" class="cmd-sec">
+          <div class="cmd-sec-title">员工 360° 档案</div>
+          <button v-for="e in cmdResults.employees" :key="e.emp_no" class="cmd-item" @click="goTo(`/roster?emp=${e.emp_no}`)">
+            <div>
+              <strong>{{ e.full_name }}</strong>
+              <span class="cmd-sub">{{ e.emp_no }} · {{ e.dept_name }} · {{ e.job_title }}</span>
+            </div>
+            <span class="ng-chip">{{ e.status }}</span>
+          </button>
+        </div>
+        <div v-if="cmdResults.departments?.length" class="cmd-sec">
+          <div class="cmd-sec-title">部门组织</div>
+          <button v-for="d in cmdResults.departments" :key="d.dept_code" class="cmd-item" @click="goTo(`/roster?dept=${d.dept_code}`)">
+            <div>
+              <strong>{{ d.dept_name }}</strong>
+              <span class="cmd-sub">负责人 {{ d.leader_name }} · 编制 {{ d.headcount_budget }}</span>
+            </div>
+            <span class="ng-chip">{{ d.dept_code }}</span>
+          </button>
+        </div>
+        <div class="cmd-sec">
+          <div class="cmd-sec-title">快捷功能直达</div>
+          <div class="cmd-quick-grid">
+            <button v-for="p in filteredQuickPages" :key="p.path" class="cmd-quick-btn" @click="goTo(p.path)">
+              {{ p.label }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { computed } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useHrStore } from '../stores/hr.js';
+import { api } from '../api/client.js';
 
 const route = useRoute();
 const router = useRouter();
 const store = useHrStore();
+
+const cmdOpen = ref(false);
+const cmdQuery = ref('');
+const cmdInputRef = ref(null);
+const cmdResults = ref({ employees: [], departments: [], candidates: [], approvals: [] });
+
+const QUICK_PAGES = [
+  { label: '人力驾驶舱', path: '/cockpit' },
+  { label: '组织架构树', path: '/roster?view=org' },
+  { label: '招聘与录用', path: '/recruiting' },
+  { label: '考勤与薪酬', path: '/attendance' },
+  { label: '绩效考核与校准', path: '/performance' },
+  { label: '变更审批台', path: '/approvals' },
+  { label: 'HR→内功台组织同步', path: '/settings?tab=org_sync' },
+];
+
+const filteredQuickPages = computed(() => {
+  const q = cmdQuery.value.trim().toLowerCase();
+  if (!q) return QUICK_PAGES;
+  return QUICK_PAGES.filter((p) => p.label.toLowerCase().includes(q));
+});
+
+async function runCmdSearch() {
+  try {
+    cmdResults.value = await api.get(`/api/hr/search?q=${encodeURIComponent(cmdQuery.value.trim())}`);
+  } catch {
+    // ignore transient search errors
+  }
+}
+
+async function openCmdPalette() {
+  cmdOpen.value = true;
+  cmdQuery.value = '';
+  await nextTick();
+  cmdInputRef.value?.focus?.();
+  await runCmdSearch();
+}
+
+function goTo(path) {
+  cmdOpen.value = false;
+  router.push(path);
+}
+
+function onGlobalKeydown(e) {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    openCmdPalette();
+  }
+}
+
+onMounted(() => window.addEventListener('keydown', onGlobalKeydown));
+onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown));
 
 const initials = computed(() => {
   const n = store.user?.full_name || store.user?.username || 'HR';
@@ -322,6 +420,98 @@ function doLogout() {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.cmd-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--hr-border-strong);
+  background: #f8fafc;
+  color: var(--hr-text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.cmd-trigger:hover {
+  border-color: #0f172a;
+  color: var(--hr-text);
+  background: #ffffff;
+}
+.cmd-trigger kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  background: #ffffff;
+  border: 1px solid var(--hr-border);
+  border-radius: 4px;
+  padding: 1px 5px;
+  color: var(--hr-text-secondary);
+}
+.cmd-input {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--hr-border-strong);
+  font-size: 13.5px;
+  outline: none;
+}
+.cmd-input:focus {
+  border-color: #0f172a;
+}
+.cmd-sections {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: 420px;
+  overflow-y: auto;
+}
+.cmd-sec-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--hr-text-muted);
+  margin-bottom: 6px;
+}
+.cmd-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: #f8fafc;
+  cursor: pointer;
+  text-align: left;
+  margin-bottom: 5px;
+}
+.cmd-item:hover {
+  border-color: #059669;
+  background: #ecfdf5;
+}
+.cmd-sub {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--hr-text-muted);
+}
+.cmd-quick-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cmd-quick-btn {
+  padding: 6px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--hr-border);
+  background: #ffffff;
+  font-size: 12.5px;
+  cursor: pointer;
+  color: var(--hr-text);
+}
+.cmd-quick-btn:hover {
+  border-color: #0f172a;
+  background: #f8fafc;
 }
 .hr-content {
   flex: 1;

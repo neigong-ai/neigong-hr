@@ -959,6 +959,108 @@ test('NeiGong-HR full E2E: role isolation, PII masking, HITL approval execution,
       }
       await pool.query(`DELETE FROM hr_biz.perf_cycles WHERE period_code='2026-Q4-TEST'`);
 
+      // 14. Unified Employee 360°, Evidence-Based Review Draft, Global ⌘K Search & HR → DSH-NeiGong Org/Offboard Sync
+      const emp360Denied = await apiJson(baseUrl, '/api/hr/employees/EMP002/360', { token: empToken });
+      assert.equal(emp360Denied.status, 403);
+
+      const emp360 = await apiJson(baseUrl, '/api/hr/employees/EMP002/360', { token: adminToken });
+      assert.equal(emp360.status, 200);
+      assert.equal(emp360.json.data.employee.emp_no, 'EMP002');
+      assert.ok(emp360.json.data.employee.phone_masked.includes('****'));
+      assert.ok(Array.isArray(emp360.json.data.attendance) && emp360.json.data.attendance.length >= 1);
+      assert.ok(Array.isArray(emp360.json.data.performance) && emp360.json.data.performance.length >= 1);
+
+      const draftRes = await apiJson(baseUrl, '/api/hr/employees/EMP002/review-draft', {
+        method: 'POST',
+        token: adminToken,
+        body: { purpose: 'performance' },
+      });
+      assert.equal(draftRes.status, 200);
+      assert.ok(draftRes.json.data.evidence_points.length >= 3);
+      assert.ok(draftRes.json.data.draft_text.includes('林致远'));
+
+      const searchRes = await apiJson(baseUrl, '/api/hr/search?q=%E6%9E%97%E8%87%B4%E8%BF%9C', { token: adminToken });
+      assert.equal(searchRes.status, 200);
+      assert.ok(searchRes.json.data.employees.some((e) => e.emp_no === 'EMP002'));
+
+      // HR → DSH-NeiGong Org & Offboard Sync against realistic mock DSH-NeiGong server
+      const createdDepts = [];
+      const createdUsers = [];
+      const patchedUsers = [];
+      const mockDsh = http.createServer(async (req, res) => {
+        const chunks = [];
+        for await (const c of req) chunks.push(c);
+        const bodyTxt = Buffer.concat(chunks).toString('utf8');
+        const bodyObj = bodyTxt ? JSON.parse(bodyTxt) : {};
+        res.setHeader('Content-Type', 'application/json');
+        if (req.method === 'POST' && req.url === '/api/auth/login') {
+          res.setHeader('Set-Cookie', 'dsh_sess=mock-session; Path=/; HttpOnly');
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+        if (req.method === 'GET' && req.url === '/api/org/directory') {
+          res.end(JSON.stringify({ departments: [{ id: 1, name: '研发中心' }] }));
+          return;
+        }
+        if (req.method === 'POST' && req.url === '/api/admin/org/departments') {
+          const d = { id: 100 + createdDepts.length, name: bodyObj.name };
+          createdDepts.push(d);
+          res.writeHead(201);
+          res.end(JSON.stringify(d));
+          return;
+        }
+        if (req.method === 'GET' && req.url === '/api/admin/users') {
+          res.end(JSON.stringify({
+            users: [
+              { id: 1, username: 'admin', display_name: 'IT Admin', department: '', disabled: false },
+              { id: 2, username: 'hanxu', display_name: '韩叙', department: '研发中心', disabled: false },
+              { id: 3, username: 'employee', display_name: '林致远', department: '旧部门', disabled: false },
+            ],
+          }));
+          return;
+        }
+        if (req.method === 'POST' && req.url === '/api/admin/users') {
+          createdUsers.push(bodyObj);
+          res.writeHead(201);
+          res.end(JSON.stringify({ id: 200 + createdUsers.length, ...bodyObj }));
+          return;
+        }
+        if (req.method === 'PATCH' && req.url.startsWith('/api/admin/users/')) {
+          const id = Number(req.url.split('/').pop());
+          patchedUsers.push({ id, ...bodyObj });
+          res.end(JSON.stringify({ id, ...bodyObj }));
+          return;
+        }
+        res.writeHead(404);
+        res.end(JSON.stringify({ error: 'not found' }));
+      });
+      await new Promise((r) => mockDsh.listen(0, '127.0.0.1', r));
+      const mockDshUrl = `http://127.0.0.1:${mockDsh.address().port}`;
+      try {
+        const drySync = await apiJson(baseUrl, '/api/hr/org-sync/dsh-neigong', {
+          method: 'POST',
+          token: adminToken,
+          body: { dsh_url: mockDshUrl, admin_username: 'admin', admin_password: 'test-password', dry_run: true },
+        });
+        assert.equal(drySync.status, 200);
+        assert.equal(drySync.json.data.dry_run, true);
+        assert.equal(drySync.json.data.users_disabled, 1); // EMP011 hanxu resigned!
+        assert.equal(createdDepts.length, 0, 'Dry run must not mutate target');
+
+        const realSync = await apiJson(baseUrl, '/api/hr/org-sync/dsh-neigong', {
+          method: 'POST',
+          token: adminToken,
+          body: { dsh_url: mockDshUrl, admin_username: 'admin', admin_password: 'test-password', dry_run: false },
+        });
+        assert.equal(realSync.status, 200);
+        assert.ok(createdDepts.length >= 4, 'Missing HR departments must be created in DSH-NeiGong');
+        assert.ok(patchedUsers.some((p) => p.id === 2 && p.disabled === true), 'Resigned EMP011 hanxu must be auto-disabled');
+        assert.ok(patchedUsers.some((p) => p.id === 3 && p.department === '研发中心'), 'Transferred employee dept must be synced');
+      } finally {
+        await new Promise((r) => mockDsh.close(r));
+        await pool.query(`DELETE FROM public.hr_runtime_settings WHERE key='dsh_neigong_org_sync'`);
+      }
+
       // Cleanup temporary certificate, candidate, auto-hired test employee, and 2026-04 attendance/payroll
       await pool.query(`DELETE FROM public.hr_certificates WHERE cert_no=$1`, [issuedCertNo]);
       await pool.query(`DELETE FROM hr_biz.candidates WHERE id=$1`, [candId]);
